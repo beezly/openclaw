@@ -578,8 +578,16 @@ openclaw models list
     start.
 
     With `consultPolicy: "auto"`, Nova Sonic decides when to consult the agent.
-    With `"always"`, OpenClaw tells it to consult before every substantive answer
-    and to answer directly only for greetings and short acknowledgements.
+    With `"always"`, OpenClaw tells it to consult for every request and to answer
+    only greetings, thanks and date or time questions itself.
+
+    OpenClaw writes Nova Sonic's system prompt following the AWS Nova 2.5 Sonic
+    prompting guide. Nova Sonic calls the agent without speaking in the same
+    turn. The prompt also gives Nova Sonic the date, weekday and time at the
+    start of each stream, plus the dates of the next few days, so it can answer
+    date questions without consulting the agent. OpenClaw uses
+    `agents.defaults.userTimezone`, or the Gateway host's time zone when that
+    isn't set.
 
     Nova Sonic answers every spoken turn itself, so use
     `consultRouting: "provider-direct"`. OpenClaw rejects
