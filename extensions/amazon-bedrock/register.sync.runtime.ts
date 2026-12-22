@@ -9,7 +9,6 @@ import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runti
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   buildProviderReplayFamilyHooks,
-  normalizeProviderId,
   resolveClaudeFable5ModelIdentity,
   isReleasedAdaptiveClaudeGeneration,
   resolveClaudeModelIdentity,
@@ -29,6 +28,7 @@ import {
   resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
+import { extractBedrockRegionFromBaseUrl, resolveBedrockProviderRegion } from "./bedrock-region.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
@@ -209,7 +209,6 @@ function injectBedrockCachePoints(
 
 export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
   const providerId = "amazon-bedrock";
-  const bedrockRegionRe = /bedrock-runtime\.([a-z0-9-]+)\.amazonaws\./;
   const bedrockContextOverflowPatterns = [
     /ValidationException.*(?:input is too long|max input token|input token.*exceed)/i,
     /ValidationException.*(?:exceeds? the (?:maximum|max) (?:number of )?(?:input )?tokens)/i,
@@ -240,38 +239,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       return;
     }
     delete (inferenceConfig as Record<string, unknown>).temperature;
-  }
-
-  function extractRegionFromBaseUrl(baseUrl: string | undefined): string | undefined {
-    if (!baseUrl) {
-      return undefined;
-    }
-    return bedrockRegionRe.exec(baseUrl)?.[1];
-  }
-
-  function resolveBedrockRegion(
-    config: { models?: { providers?: Record<string, unknown> } } | undefined,
-    selectedProvider: string,
-  ): string | undefined {
-    const providers = config?.models?.providers ?? {};
-    const exact = (providers[selectedProvider] as { baseUrl?: string } | undefined)?.baseUrl;
-    const exactRegion = extractRegionFromBaseUrl(exact);
-    if (exactRegion) {
-      return exactRegion;
-    }
-    for (const [key, value] of Object.entries(providers)) {
-      if (
-        key === selectedProvider ||
-        normalizeProviderId(key) !== normalizeProviderId(selectedProvider)
-      ) {
-        continue;
-      }
-      const region = extractRegionFromBaseUrl((value as { baseUrl?: string }).baseUrl);
-      if (region) {
-        return region;
-      }
-    }
-    return undefined;
   }
 
   api.registerProvider({
@@ -397,8 +364,8 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
 
       const region =
-        resolveBedrockRegion(config, provider) ??
-        extractRegionFromBaseUrl(model?.baseUrl) ??
+        resolveBedrockProviderRegion(config, provider) ??
+        extractBedrockRegionFromBaseUrl(model?.baseUrl) ??
         currentPluginConfig?.discovery?.region;
       const mayNeedCacheInjection =
         isBedrockAppInferenceProfile(modelId) && !resolveBedrockPromptCachePolicy(modelRef);
