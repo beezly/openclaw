@@ -34,6 +34,7 @@ Nova Sonic needs IAM credentials signed with SigV4. Bedrock API keys (`AWS_BEARE
             model: "amazon.nova-2-5-sonic",
             voice: "matthew",
             consultPolicy: "auto",
+            acknowledgeAfterMs: 1200,
             awsProfile: "bedrock-sonic",
           },
         },
@@ -42,6 +43,8 @@ Nova Sonic needs IAM credentials signed with SigV4. Bedrock API keys (`AWS_BEARE
   },
 }
 ```
+
+When an agent consult takes longer than `acknowledgeAfterMs` (default 1200, `0` turns it off), OpenClaw asks Nova Sonic to say a short acknowledgment in its own voice while it waits, once per consult and only while nobody is speaking. Nova Sonic's system prompt includes the date and time from `agents.defaults.userTimezone`, or the Gateway host's time zone if that isn't set.
 
 The IAM identity needs `bedrock:InvokeModel` on the Nova Sonic foundation-model ARNs, for example `arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-5-sonic`. Bidirectional streaming has no separate IAM action.
 
