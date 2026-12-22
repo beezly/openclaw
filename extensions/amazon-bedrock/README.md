@@ -12,7 +12,9 @@ Configure AWS credentials and region through your normal OpenClaw credential/pro
 
 ## Realtime voice (Nova Sonic)
 
-The plugin also registers Amazon Nova Sonic as a realtime voice provider for Talk mode. Nova Sonic speaks and listens over Bedrock's bidirectional stream and consults your OpenClaw agent for substantive requests. It uses the same AWS credentials and region as Bedrock text models.
+The plugin also registers Amazon Nova Sonic as a realtime voice provider for Talk mode. Nova Sonic speaks and listens over Bedrock's bidirectional stream and consults your OpenClaw agent for substantive requests. It uses the same region as Bedrock text models.
+
+Nova Sonic needs IAM credentials signed with SigV4. Bedrock API keys (`AWS_BEARER_TOKEN_BEDROCK`) are rejected for bidirectional streaming, so OpenClaw always signs Nova Sonic with SigV4 and never sends the API key on it. Text models keep using the API key. Set `realtimeVoice.awsProfile` to give Nova Sonic its own AWS shared-config profile, for example one that uses `credential_process` for IAM Roles Anywhere. Without it, Nova Sonic uses the default AWS credential chain.
 
 ```json5
 {
@@ -32,6 +34,7 @@ The plugin also registers Amazon Nova Sonic as a realtime voice provider for Tal
             model: "amazon.nova-2-5-sonic",
             voice: "matthew",
             consultPolicy: "auto",
+            awsProfile: "bedrock-sonic",
           },
         },
       },
@@ -40,4 +43,6 @@ The plugin also registers Amazon Nova Sonic as a realtime voice provider for Tal
 }
 ```
 
-See [Amazon Bedrock](https://docs.openclaw.ai/providers/bedrock) for every option, the supported voices, and how OpenClaw renews Nova Sonic's 8-minute streams.
+The IAM identity needs `bedrock:InvokeModel` on the Nova Sonic foundation-model ARNs, for example `arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-5-sonic`. Bidirectional streaming has no separate IAM action.
+
+See [Amazon Bedrock](https://docs.openclaw.ai/providers/bedrock) for every option, the supported voices, credentials, and how OpenClaw renews Nova Sonic's 8-minute streams.
