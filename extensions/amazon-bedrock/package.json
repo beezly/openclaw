@@ -1,7 +1,7 @@
 {
   "name": "@openclaw/amazon-bedrock-provider",
   "version": "2026.12.18",
-  "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support.",
+  "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, guardrail support, and Nova Sonic realtime voice.",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"
