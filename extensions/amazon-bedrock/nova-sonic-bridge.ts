@@ -16,6 +16,7 @@ import type { BedrockNovaSonicConfig } from "./nova-sonic-config.js";
 import {
   buildNovaSonicLateResultText,
   buildNovaSonicSystemPrompt,
+  NOVA_SONIC_ACKNOWLEDGE_TEXT,
   NOVA_SONIC_INVALID_TOOL_CALL_RESULT,
   resolveNovaSonicTimeZone,
   shapeNovaSonicConsultResult,
@@ -113,6 +114,11 @@ type NovaSonicGeneration = {
 
 type NovaSonicToolOwner = { generation: NovaSonicGeneration; name: string };
 
+type NovaSonicPendingAcknowledgement = {
+  generation: NovaSonicGeneration;
+  timer: ReturnType<typeof setTimeout>;
+};
+
 function appendTextBlock(blocks: NovaSonicTextBlock[], contentId: string, text: string): void {
   const last = blocks.at(-1);
   if (last && last.contentId === contentId) {
@@ -137,7 +143,11 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   private readonly completedToolUseIds = new Set<string>();
   private readonly pendingAudio = createRealtimeVoiceAudioQueue("reject-newest");
   private readonly pendingUserMessages: string[] = [];
+  private readonly acknowledgements = new Map<string, NovaSonicPendingAcknowledgement>();
   private readonly timeZone: string;
+  private activitySeq = 0;
+  private lastAssistantAudioSeq = 0;
+  private lastUserTurnSeq = 0;
   private resampler = createStreamingPcmResampler(24_000, NOVA_SONIC_INPUT_SAMPLE_RATE_HZ);
   private active: NovaSonicGeneration | undefined;
   private draining: NovaSonicGeneration | undefined;
@@ -213,6 +223,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       (generation): generation is NovaSonicGeneration => generation !== undefined,
     );
     const playing = generations.filter((generation) => generation.responseOpen);
+    this.cancelAcknowledgements("barge-in");
     if (playing.length === 0) {
       if (options?.audioPlaybackActive === true || options?.force === true) {
         this.options.onClearAudio("barge-in");
@@ -258,6 +269,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       this.options.onError?.(error as Error);
       throw error;
     }
+    this.cancelAcknowledgement(callId, "result");
     this.toolOwners.delete(callId);
     this.rememberCompletedToolUse(callId);
     const { generation } = owner;
@@ -291,6 +303,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     this.closed = true;
     this.connected = false;
     this.clearTimers();
+    this.cancelAcknowledgements("closed");
     for (const generation of [this.draining, this.active]) {
       if (generation) {
         this.retire(generation);
@@ -583,6 +596,8 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       return;
     }
     if (role === "USER") {
+      this.lastUserTurnSeq = ++this.activitySeq;
+      this.cancelAcknowledgements("user-spoke");
       if (generation === this.active) {
         this.cancelDrainingResponse();
       }
@@ -624,6 +639,8 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       this.cancelDrainingResponse();
     }
     generation.responseOpen = true;
+    this.lastAssistantAudioSeq = ++this.activitySeq;
+    this.cancelAcknowledgements("model-spoke");
     this.options.onAudio(Buffer.from(canonical, "base64"));
   }
 
@@ -769,11 +786,80 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
     generation.pendingToolUseIds.add(toolUse.toolUseId);
     this.toolOwners.set(toolUse.toolUseId, { generation, name: toolUse.toolName });
+    if (toolUse.toolName === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
+      this.scheduleAcknowledgement(generation, toolUse.toolUseId);
+    }
     this.options.onToolCall({
       itemId: toolUse.toolUseId,
       callId: toolUse.toolUseId,
       name: toolUse.toolName,
       args,
+    });
+  }
+
+  private scheduleAcknowledgement(generation: NovaSonicGeneration, callId: string): void {
+    const delayMs = this.options.sonic.acknowledgeAfterMs;
+    if (delayMs <= 0 || generation !== this.active) {
+      return;
+    }
+    if (this.lastAssistantAudioSeq > this.lastUserTurnSeq) {
+      this.reportAcknowledgement(callId, "skipped", "model-spoke");
+      return;
+    }
+    const timer = setTimeout(() => this.acknowledge(callId), delayMs);
+    timer.unref?.();
+    this.acknowledgements.set(callId, { generation, timer });
+  }
+
+  private acknowledge(callId: string): void {
+    const pending = this.acknowledgements.get(callId);
+    if (!pending) {
+      return;
+    }
+    this.acknowledgements.delete(callId);
+    const modelSpeaking = [this.active, this.draining].some(
+      (candidate) => candidate?.responseOpen || candidate?.assistantTurnStarted,
+    );
+    const reason =
+      pending.generation !== this.active
+        ? "renewed"
+        : modelSpeaking
+          ? "model-spoke"
+          : this.now() - this.lastSpeechAt < this.timing.userSilenceMs
+            ? "user-spoke"
+            : undefined;
+    if (reason) {
+      this.reportAcknowledgement(callId, "skipped", reason);
+      return;
+    }
+    this.sendUserText(NOVA_SONIC_ACKNOWLEDGE_TEXT, { internal: true });
+    this.reportAcknowledgement(callId, "sent");
+  }
+
+  private cancelAcknowledgement(callId: string, reason: string): void {
+    const pending = this.acknowledgements.get(callId);
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    this.acknowledgements.delete(callId);
+    this.reportAcknowledgement(callId, "skipped", reason);
+  }
+
+  private cancelAcknowledgements(reason: string, generation?: NovaSonicGeneration): void {
+    for (const [callId, pending] of this.acknowledgements) {
+      if (!generation || pending.generation === generation) {
+        this.cancelAcknowledgement(callId, reason);
+      }
+    }
+  }
+
+  private reportAcknowledgement(callId: string, outcome: "sent" | "skipped", reason?: string) {
+    this.options.onEvent?.({
+      direction: "client",
+      type: `nova_sonic.acknowledgement.${outcome}`,
+      itemId: callId,
+      ...(reason ? { detail: `reason=${reason}` } : {}),
     });
   }
 
@@ -794,6 +880,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
     if (measurePcm16Rms(pcm) >= NOVA_SONIC_SPEECH_RMS_THRESHOLD) {
       this.lastSpeechAt = this.now();
+      this.cancelAcknowledgements("user-spoke");
     }
     for (const frame of frameNovaSonicInputAudio(pcm)) {
       this.send(
@@ -814,6 +901,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
     if (!options.internal) {
       appendNovaSonicHistory(this.history, "USER", text);
+      this.lastUserTurnSeq = ++this.activitySeq;
     }
     this.send(
       generation,
@@ -998,6 +1086,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     if (generation.retired) {
       return;
     }
+    this.cancelAcknowledgements("renewed", generation);
     const events: NovaSonicInputEvent[] = [];
     if (generation.audioOpen) {
       events.push(
