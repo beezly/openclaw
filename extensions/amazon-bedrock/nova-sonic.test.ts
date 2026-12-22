@@ -533,6 +533,225 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
     expect(harness.callbacks.onResponseDone).toHaveBeenCalledWith({ status: "completed" });
   });
 
+  const finalTranscripts = (harness: ReturnType<typeof createHarness>) =>
+    harness.callbacks.onTranscript.mock.calls
+      .filter((call) => call[2] === true)
+      .map(([role, text]) => [role, text]);
+
+  const audioTurn = (contentId: string, stopReason = "END_TURN"): NovaSonicOutputEvent[] => [
+    { contentStart: { contentId, type: "AUDIO", role: "ASSISTANT" } },
+    { audioOutput: { contentId, content: pcm(10, 5).toString("base64") } },
+    { contentEnd: { contentId, type: "AUDIO", stopReason } },
+  ];
+
+  it("emits the assistant reply before the next question when FINAL text follows the audio", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+
+    emitAll(stream, [
+      ...userTranscript("u1", "What's the answer to life?"),
+      ...assistantText("s1", "SPECULATIVE", "Forty two."),
+      ...audioTurn("a1"),
+    ]);
+    await flush();
+    expect(finalTranscripts(harness)).toEqual([["user", "What's the answer to life?"]]);
+    expect(harness.callbacks.onResponseDone).not.toHaveBeenCalled();
+
+    emitAll(stream, assistantText("f1", "FINAL", "Forty two."));
+    await flush();
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledWith({ status: "completed" });
+    expect(harness.callbacks.onTranscript.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      harness.callbacks.onResponseDone.mock.invocationCallOrder[0]!,
+    );
+
+    emitAll(stream, [
+      ...userTranscript("u2", "How did you come up with that?"),
+      ...assistantText("s2", "SPECULATIVE", "A bit of Douglas Adams."),
+      ...audioTurn("a2"),
+      ...assistantText("f2", "FINAL", "A bit of Douglas Adams."),
+      ...userTranscript("u3", "Why are you out of order?"),
+    ]);
+    await flush();
+
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "What's the answer to life?"],
+      ["assistant", "Forty two."],
+      ["user", "How did you come up with that?"],
+      ["assistant", "A bit of Douglas Adams."],
+      ["user", "Why are you out of order?"],
+    ]);
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to the speculative text when Sonic never sends the FINAL text", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+    emitAll(stream, [
+      ...userTranscript("u1", "Hello?"),
+      ...assistantText("s1", "SPECULATIVE", "Hi there."),
+      ...audioTurn("a1"),
+    ]);
+    await flush();
+    expect(harness.callbacks.onResponseDone).not.toHaveBeenCalled();
+
+    await harness.advance(2_000);
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "Hello?"],
+      ["assistant", "Hi there."],
+    ]);
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledWith({ status: "completed" });
+  });
+
+  it("flushes the assistant reply before a quick follow-up and drops its late FINAL text", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+
+    emitAll(stream, [
+      ...userTranscript("u1", "What's the answer to life?"),
+      ...assistantText("s1", "SPECULATIVE", "Forty two."),
+      { contentStart: { contentId: "a1", type: "AUDIO", role: "ASSISTANT" } },
+      { audioOutput: { contentId: "a1", content: pcm(10, 5).toString("base64") } },
+      ...userTranscript("u2", "Why?"),
+      { contentEnd: { contentId: "a1", type: "AUDIO", stopReason: "END_TURN" } },
+      ...assistantText("f1", "FINAL", "Forty two."),
+      ...assistantText("s2", "SPECULATIVE", "It's a joke."),
+      ...audioTurn("a2"),
+      ...assistantText("f2", "FINAL", "It's a joke."),
+    ]);
+    await flush();
+
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "What's the answer to life?"],
+      ["assistant", "Forty two."],
+      ["user", "Why?"],
+      ["assistant", "It's a joke."],
+    ]);
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an interrupted reply before the barge-in question with only the spoken text", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+
+    emitAll(stream, [
+      ...userTranscript("u1", "Tell me a story."),
+      ...assistantText("s1", "SPECULATIVE", "Once upon a time."),
+      ...audioTurn("a1", "PARTIAL_TURN"),
+      ...assistantText("f1", "FINAL", "Once upon a time."),
+      ...assistantText("s2", "SPECULATIVE", "There was a dragon who lived in a cave."),
+      { contentStart: { contentId: "a2", type: "AUDIO", role: "ASSISTANT" } },
+      { audioOutput: { contentId: "a2", content: pcm(10, 5).toString("base64") } },
+      ...assistantText("m1", "FINAL", '{ "interrupted" : true }'),
+      { audioOutput: { contentId: "a2", content: pcm(10, 5).toString("base64") } },
+      { contentEnd: { contentId: "a2", type: "AUDIO", stopReason: "INTERRUPTED" } },
+      ...assistantText("f2", "FINAL", "There was a dragon"),
+      ...userTranscript("u2", "Actually, stop."),
+    ]);
+    await flush();
+
+    expect(harness.callbacks.onClearAudio).toHaveBeenCalledWith("barge-in");
+    expect(harness.callbacks.onAudio).toHaveBeenCalledTimes(2);
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledOnce();
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledWith({ status: "cancelled" });
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "Tell me a story."],
+      ["assistant", "Once upon a time. There was a dragon"],
+      ["user", "Actually, stop."],
+    ]);
+  });
+
+  it("does not show unspoken text when the barge-in question arrives before the FINAL text", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+
+    emitAll(stream, [
+      ...userTranscript("u1", "Tell me a story."),
+      ...assistantText("s1", "SPECULATIVE", "Once upon a time."),
+      ...audioTurn("a1", "PARTIAL_TURN"),
+      ...assistantText("f1", "FINAL", "Once upon a time."),
+      ...assistantText("s2", "SPECULATIVE", "There was a dragon who lived in a cave."),
+      { contentStart: { contentId: "a2", type: "AUDIO", role: "ASSISTANT" } },
+      { audioOutput: { contentId: "a2", content: pcm(10, 5).toString("base64") } },
+      { contentEnd: { contentId: "a2", type: "AUDIO", stopReason: "INTERRUPTED" } },
+      ...userTranscript("u2", "Actually, stop."),
+      ...assistantText("f2", "FINAL", "There was a dragon"),
+      ...assistantText("s3", "SPECULATIVE", "Okay."),
+      ...audioTurn("a3"),
+      ...assistantText("f3", "FINAL", "Okay."),
+    ]);
+    await flush();
+
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "Tell me a story."],
+      ["assistant", "Once upon a time."],
+      ["user", "Actually, stop."],
+      ["assistant", "Okay."],
+    ]);
+    expect(harness.callbacks.onResponseDone.mock.calls).toEqual([
+      [{ status: "cancelled" }],
+      [{ status: "completed" }],
+    ]);
+  });
+
+  it("does not leak FINAL text from a host-cancelled reply into the next reply", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+    emitAll(stream, [
+      ...userTranscript("u1", "Tell me a story."),
+      ...assistantText("s1", "SPECULATIVE", "Once upon a time."),
+      { contentStart: { contentId: "a1", type: "AUDIO", role: "ASSISTANT" } },
+      { audioOutput: { contentId: "a1", content: pcm(10, 5).toString("base64") } },
+    ]);
+    await flush();
+
+    harness.bridge.handleBargeIn?.({ audioPlaybackActive: true });
+    emitAll(stream, [
+      { contentEnd: { contentId: "a1", type: "AUDIO", stopReason: "END_TURN" } },
+      ...assistantText("f1", "FINAL", "Once upon a time."),
+      ...userTranscript("u2", "Never mind."),
+      ...assistantText("s2", "SPECULATIVE", "Sure."),
+      ...audioTurn("a2"),
+      ...assistantText("f2", "FINAL", "Sure."),
+    ]);
+    await flush();
+
+    expect(finalTranscripts(harness)).toEqual([
+      ["user", "Tell me a story."],
+      ["user", "Never mind."],
+      ["assistant", "Sure."],
+    ]);
+  });
+
+  it("emits one assistant message for speculative plus final text across sentences", async () => {
+    const harness = createHarness();
+    const stream = await connect(harness);
+    emitAll(stream, [
+      ...userTranscript("u1", "What's the time?"),
+      ...assistantText("s1", "SPECULATIVE", "It is noon."),
+      ...audioTurn("a1", "PARTIAL_TURN"),
+      ...assistantText("f1", "FINAL", "It is noon."),
+      ...assistantText("s2", "SPECULATIVE", "Lunch time."),
+      ...audioTurn("a2"),
+      ...assistantText("f2", "FINAL", "Lunch time."),
+    ]);
+    await flush();
+
+    expect(harness.callbacks.onTranscript.mock.calls).toEqual([
+      ["user", "What's the time?", true],
+      ["assistant", "It is noon.", false],
+      ["assistant", " Lunch time.", false],
+      ["assistant", "It is noon. Lunch time.", true],
+    ]);
+    expect(harness.callbacks.onResponseDone).toHaveBeenCalledOnce();
+
+    await harness.advance(61_000);
+    expect(harness.streams[1]!.sentOfType("textInput").map((input) => input.content)).toEqual([
+      "Be brief.",
+      "What's the time?",
+      "It is noon. Lunch time.",
+    ]);
+  });
+
   it("stops playback on Sonic's interruption signal and drops the rest of that response", async () => {
     const harness = createHarness();
     const stream = await connect(harness);
