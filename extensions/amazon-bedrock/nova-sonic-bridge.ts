@@ -6,7 +6,6 @@ import type {
   RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
-import { buildRealtimeVoiceAgentConsultPolicyInstructions } from "openclaw/plugin-sdk/realtime-voice";
 import {
   canonicalizeBase64,
   createRealtimeVoiceAudioQueue,
@@ -14,6 +13,13 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { BedrockNovaSonicConfig } from "./nova-sonic-config.js";
+import {
+  buildNovaSonicLateResultText,
+  buildNovaSonicSystemPrompt,
+  NOVA_SONIC_INVALID_TOOL_CALL_RESULT,
+  resolveNovaSonicTimeZone,
+  shapeNovaSonicConsultResult,
+} from "./nova-sonic-prompt.js";
 import {
   appendNovaSonicHistory,
   buildNovaSonicAudioContentStart,
@@ -70,8 +76,6 @@ const NOVA_SONIC_DEFAULT_RENEWAL_TIMING: NovaSonicRenewalTiming = {
 const NOVA_SONIC_MAX_RECONNECT_ATTEMPTS = 3;
 const NOVA_SONIC_MAX_PENDING_USER_MESSAGES = 32;
 const NOVA_SONIC_SPEECH_RMS_THRESHOLD = 0.02;
-const NOVA_SONIC_DEFAULT_SYSTEM_PROMPT =
-  "You are a helpful voice assistant. Keep spoken replies short and conversational.";
 const NOVA_SONIC_DEFAULT_GREETING = "Greet the user briefly and ask how you can help.";
 
 type BedrockNovaSonicBridgeOptions = RealtimeVoiceBridgeCreateRequest & {
@@ -133,6 +137,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   private readonly completedToolUseIds = new Set<string>();
   private readonly pendingAudio = createRealtimeVoiceAudioQueue("reject-newest");
   private readonly pendingUserMessages: string[] = [];
+  private readonly timeZone: string;
   private resampler = createStreamingPcmResampler(24_000, NOVA_SONIC_INPUT_SAMPLE_RATE_HZ);
   private active: NovaSonicGeneration | undefined;
   private draining: NovaSonicGeneration | undefined;
@@ -150,6 +155,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   constructor(private readonly options: BedrockNovaSonicBridgeOptions) {
     this.timing = { ...NOVA_SONIC_DEFAULT_RENEWAL_TIMING, ...options.timing };
     this.now = options.now ?? Date.now;
+    this.timeZone = resolveNovaSonicTimeZone(options.cfg);
   }
 
   connect(): Promise<void> {
@@ -241,16 +247,20 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       this.options.onError?.(error);
       throw error;
     }
+    const shaped =
+      owner.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+        ? shapeNovaSonicConsultResult(result)
+        : undefined;
     let content: string;
     try {
-      content = serializeNovaSonicToolResult(result);
+      content = shaped ? JSON.stringify(shaped) : serializeNovaSonicToolResult(result);
     } catch (error) {
       this.options.onError?.(error as Error);
       throw error;
     }
     this.toolOwners.delete(callId);
     this.rememberCompletedToolUse(callId);
-    const { generation, name } = owner;
+    const { generation } = owner;
     generation.pendingToolUseIds.delete(callId);
     if (!generation.retired) {
       this.send(
@@ -267,12 +277,9 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       }
       return;
     }
-    const active = this.active;
-    if (active && !active.retired) {
-      this.sendUserText(
-        `The ${name} request you made before the connection was renewed has finished. Result: ${content}. Tell the user the result now.`,
-        { recordHistory: false },
-      );
+    const lateText = buildNovaSonicLateResultText(shaped, content);
+    if (lateText) {
+      this.sendUserText(lateText, { internal: true });
     }
   }
 
@@ -327,20 +334,13 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private buildSystemPrompt(): string {
-    const hasConsultTool = this.options.tools?.some(
-      (tool) => tool.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-    );
-    const consultGuidance = hasConsultTool
-      ? buildRealtimeVoiceAgentConsultPolicyInstructions({
-          toolPolicy: "safe-read-only",
-          consultPolicy: this.options.sonic.consultPolicy,
-        })
-      : undefined;
-    return (
-      [this.options.instructions?.trim(), consultGuidance]
-        .filter((part): part is string => Boolean(part))
-        .join("\n\n") || NOVA_SONIC_DEFAULT_SYSTEM_PROMPT
-    );
+    return buildNovaSonicSystemPrompt({
+      instructions: this.options.instructions,
+      tools: this.options.tools,
+      sonic: this.options.sonic,
+      now: new Date(this.now()),
+      timeZone: this.timeZone,
+    });
   }
 
   private async openGeneration(
@@ -762,7 +762,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
           promptName: generation.promptName,
           contentName: randomUUID(),
           toolUseId: toolUse.toolUseId,
-          content: JSON.stringify({ error: "Invalid tool call." }),
+          content: NOVA_SONIC_INVALID_TOOL_CALL_RESULT,
         }),
       );
       return;
@@ -807,12 +807,12 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
   }
 
-  private sendUserText(text: string, options: { recordHistory?: boolean } = {}): void {
+  private sendUserText(text: string, options: { internal?: boolean } = {}): void {
     const generation = this.active;
     if (!generation || generation.retired) {
       return;
     }
-    if (options.recordHistory !== false) {
+    if (!options.internal) {
       appendNovaSonicHistory(this.history, "USER", text);
     }
     this.send(
