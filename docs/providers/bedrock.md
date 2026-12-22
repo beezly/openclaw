@@ -570,6 +570,7 @@ openclaw models list
     | `maxTokens`              | Positive integer                      | `1024`                  |
     | `endpointingSensitivity` | `HIGH`, `MEDIUM`, or `LOW`            | Model default           |
     | `consultPolicy`          | `auto` or `always`                    | `auto`                  |
+    | `acknowledgeAfterMs`     | 0 to 30000; 0 turns it off            | `1200`                  |
     | `awsProfile`             | AWS shared-config profile name        | Default credential chain |
 
     Voices: `matthew` and `tiffany` (both polyglot), `amy`, `olivia`, `kiara`,
@@ -583,7 +584,14 @@ openclaw models list
 
     OpenClaw writes Nova Sonic's system prompt following the AWS Nova 2.5 Sonic
     prompting guide. Nova Sonic calls the agent without speaking in the same
-    turn. The prompt also gives Nova Sonic the date, weekday and time at the
+    turn. If the agent hasn't answered after `acknowledgeAfterMs`, and neither
+    you nor Nova Sonic is speaking, OpenClaw asks Nova Sonic to say a short
+    acknowledgment, such as "I'm checking that now", in its own voice. It does
+    this at most once per consult. The acknowledgment appears in the Talk
+    transcript; the request that prompted it doesn't. Set `acknowledgeAfterMs`
+    to `0` to turn it off.
+
+    The system prompt also gives Nova Sonic the date, weekday and time at the
     start of each stream, plus the dates of the next few days, so it can answer
     date questions without consulting the agent. OpenClaw uses
     `agents.defaults.userTimezone`, or the Gateway host's time zone when that
