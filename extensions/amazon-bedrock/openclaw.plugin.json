@@ -104,7 +104,8 @@
           "topP": { "type": "number", "minimum": 0, "maximum": 1 },
           "maxTokens": { "type": "integer", "minimum": 1 },
           "endpointingSensitivity": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
-          "consultPolicy": { "type": "string", "enum": ["auto", "always"] }
+          "consultPolicy": { "type": "string", "enum": ["auto", "always"] },
+          "awsProfile": { "type": "string" }
         }
       }
     }
@@ -147,7 +148,7 @@
     },
     "realtimeVoice": {
       "label": "Realtime Voice (Nova Sonic)",
-      "help": "Defaults for Amazon Nova Sonic speech-to-speech in Talk mode. Select it with talk.realtime.provider: \"amazon-bedrock\". Values in talk.realtime.providers.amazon-bedrock override these. Region and credentials come from the Bedrock text provider."
+      "help": "Defaults for Amazon Nova Sonic speech-to-speech in Talk mode. Select it with talk.realtime.provider: \"amazon-bedrock\". Values in talk.realtime.providers.amazon-bedrock override these. Region comes from the Bedrock text provider. Nova Sonic needs IAM (SigV4) credentials: Bedrock API keys are rejected for bidirectional streaming."
     },
     "realtimeVoice.model": {
       "label": "Sonic Model",
@@ -176,6 +177,10 @@
     "realtimeVoice.consultPolicy": {
       "label": "Consult Policy",
       "help": "auto lets Nova Sonic decide when to ask the OpenClaw agent through openclaw_agent_consult. always asks it to consult before every substantive answer."
+    },
+    "realtimeVoice.awsProfile": {
+      "label": "AWS Profile",
+      "help": "AWS shared-config profile whose IAM credentials Nova Sonic uses, including credential_process and SSO profiles. Only Nova Sonic uses it. Without it Nova Sonic uses the default AWS credential chain. It always signs with SigV4 and never uses AWS_BEARER_TOKEN_BEDROCK."
     }
   }
 }
