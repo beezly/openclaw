@@ -210,6 +210,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     if (playing.length === 0) {
       if (options?.audioPlaybackActive === true || options?.force === true) {
         this.options.onClearAudio("barge-in");
+        this.options.onResponseDone?.({ status: "cancelled" });
       }
       return;
     }
