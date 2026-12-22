@@ -1155,6 +1155,47 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
     await harness.advance(2_000);
     expect(harness.destroy).toHaveBeenCalled();
   });
+
+  describe("host output cancellation", () => {
+    it("confirms a host cancel after Sonic finished generating so the next reply still plays", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, [
+        ...userTranscript("u1", "Tell me a story."),
+        ...assistantText("s1", "SPECULATIVE", "Once upon a time."),
+        ...audioTurn("a1"),
+        ...assistantText("f1", "FINAL", "Once upon a time."),
+      ]);
+      await flush();
+      expect(harness.callbacks.onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);
+
+      harness.bridge.handleBargeIn?.({ audioPlaybackActive: true });
+      expect(harness.callbacks.onClearAudio).toHaveBeenCalledWith("barge-in");
+      expect(harness.callbacks.onResponseDone.mock.calls).toEqual([
+        [{ status: "completed" }],
+        [{ status: "cancelled" }],
+      ]);
+
+      emitAll(stream, [
+        ...userTranscript("u2", "Something shorter."),
+        ...assistantText("s2", "SPECULATIVE", "Sure."),
+        ...audioTurn("a2"),
+        ...assistantText("f2", "FINAL", "Sure."),
+      ]);
+      await flush();
+      expect(harness.callbacks.onAudio).toHaveBeenCalledTimes(2);
+      expect(harness.callbacks.onResponseDone.mock.calls.at(-1)).toEqual([{ status: "completed" }]);
+      expect(finalTranscripts(harness).at(-1)).toEqual(["assistant", "Sure."]);
+    });
+
+    it("leaves Sonic's state alone when the host reports no playback", async () => {
+      const harness = createHarness();
+      await connect(harness);
+      harness.bridge.handleBargeIn?.();
+      expect(harness.callbacks.onClearAudio).not.toHaveBeenCalled();
+      expect(harness.callbacks.onResponseDone).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("amazon-bedrock Nova Sonic stream decoding", () => {
