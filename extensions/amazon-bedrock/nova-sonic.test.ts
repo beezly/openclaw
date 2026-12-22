@@ -18,7 +18,7 @@ import {
 } from "./nova-sonic-provider.js";
 import { resolveBedrockNovaSonicRuntimeTarget } from "./nova-sonic-runtime.js";
 import type { NovaSonicStream, NovaSonicStreamClientFactory } from "./nova-sonic-stream.js";
-import { decodeNovaSonicOutput } from "./nova-sonic-stream.js";
+import { decodeNovaSonicOutput, toNovaSonicError } from "./nova-sonic-stream.js";
 
 class FakeNovaSonicStream implements NovaSonicStream {
   ready: Promise<void> = Promise.resolve();
@@ -127,6 +127,7 @@ function createHarness(
   } = {},
 ) {
   const { factory, streams, destroy } = createFakeStreams();
+  const logger = { warn: vi.fn() };
   const callbacks = {
     onAudio: vi.fn(),
     onClearAudio: vi.fn(),
@@ -140,6 +141,7 @@ function createHarness(
   };
   const targets: unknown[] = [];
   const provider = createBedrockNovaSonicRealtimeVoiceProvider({
+    logger,
     createStreams: (target) => {
       targets.push(target);
       return factory;
@@ -167,7 +169,7 @@ function createHarness(
     await vi.advanceTimersByTimeAsync(ms);
     await flush();
   };
-  return { bridge, provider, streams, destroy, factory, callbacks, targets, advance };
+  return { bridge, provider, streams, destroy, factory, callbacks, targets, advance, logger };
 }
 
 const userTranscript = (contentId: string, text: string): NovaSonicOutputEvent[] => [
@@ -825,6 +827,75 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
     expect(harness.bridge.isConnected()).toBe(true);
   });
 
+  it("surfaces the AWS error name and message and logs it with the session id", async () => {
+    const harness = createHarness();
+    const open = harness.factory.open;
+    const denied = Object.assign(new Error("This operation does not support API Keys"), {
+      name: "AccessDeniedException",
+      $metadata: { httpStatusCode: 403, requestId: "req-123" },
+    });
+    harness.factory.open = async (params) => {
+      const stream = (await open(params)) as FakeNovaSonicStream;
+      stream.ready = Promise.reject(denied);
+      return stream;
+    };
+
+    const failure = await harness.bridge.connect().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe(
+      "Nova Sonic: AccessDeniedException: This operation does not support API Keys",
+    );
+    expect(failure).toMatchObject({ name: "AccessDeniedException", status: 403 });
+    expect((failure as Error).cause).toBe(denied);
+    expect(harness.logger.warn).toHaveBeenCalledOnce();
+    expect(harness.logger.warn.mock.calls[0]![0]).toMatch(
+      /^Amazon Nova Sonic session [0-9a-f-]{36} connect failed: Nova Sonic: AccessDeniedException: This operation does not support API Keys requestId=req-123$/,
+    );
+  });
+
+  it("reports mid-session stream failures with the AWS error name and gives up after retries", async () => {
+    const harness = createHarness();
+    const first = await connect(harness);
+    const open = harness.factory.open;
+    harness.factory.open = async (params) => {
+      const stream = (await open(params)) as FakeNovaSonicStream;
+      stream.ready = Promise.reject(
+        Object.assign(new Error("Could not load credentials from any providers"), {
+          name: "CredentialsProviderError",
+        }),
+      );
+      return stream;
+    };
+
+    first.finish(
+      Object.assign(new Error("Model is not ready"), {
+        name: "ModelNotReadyException",
+        $metadata: { httpStatusCode: 429 },
+      }),
+    );
+    await harness.advance(0);
+
+    const messages = harness.callbacks.onError.mock.calls.map(
+      ([error]) => (error as Error).message,
+    );
+    expect(messages).toContain(
+      "Nova Sonic: CredentialsProviderError: Could not load credentials from any providers",
+    );
+    expect(messages.at(-1)).toBe("Nova Sonic: ModelNotReadyException: Model is not ready");
+    expect(
+      harness.callbacks.onError.mock.calls.find(([error]) =>
+        (error as Error).message.includes("CredentialsProviderError"),
+      )?.[0],
+    ).toMatchObject({ name: "CredentialsProviderError", status: 401 });
+    expect(harness.callbacks.onClose).toHaveBeenCalledWith("error");
+    const logged = harness.logger.warn.mock.calls.map(([line]) => line as string);
+    expect(logged[0]).toContain(
+      "generation 1 stream failed: Nova Sonic: ModelNotReadyException: Model is not ready",
+    );
+    expect(logged.slice(1).every((line) => line.includes(" reconnect failed: "))).toBe(true);
+  });
+
   it("fails the connect when Bedrock rejects the stream", async () => {
     const harness = createHarness();
     const open = harness.factory.open;
@@ -881,7 +952,27 @@ describe("amazon-bedrock Nova Sonic stream decoding", () => {
           events.push(event);
         }
       })(),
-    ).rejects.toThrow("Amazon Nova Sonic ThrottlingException: slow down");
+    ).rejects.toThrow("Nova Sonic: ThrottlingException: slow down");
     expect(events).toEqual([{ completionStart: { completionId: "c" } }]);
+  });
+
+  it("keeps the HTTP status of Bedrock exceptions thrown inside the stream", () => {
+    const inStream = toNovaSonicError(
+      Object.assign(new Error("Prompt must have at least one audio content"), {
+        name: "ValidationException",
+      }),
+    );
+    expect(inStream.message).toBe(
+      "Nova Sonic: ValidationException: Prompt must have at least one audio content",
+    );
+    expect(inStream.status).toBe(400);
+    expect(
+      toNovaSonicError(Object.assign(new Error("denied"), { name: "AccessDeniedException" }))
+        .status,
+    ).toBe(403);
+    const plain = toNovaSonicError(new Error("socket hang up"));
+    expect(plain.name).toBe("Error");
+    expect(plain.message).toBe("Nova Sonic: socket hang up");
+    expect(plain.status).toBeUndefined();
   });
 });
