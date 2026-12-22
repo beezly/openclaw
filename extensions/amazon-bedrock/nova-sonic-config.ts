@@ -42,6 +42,8 @@ type BedrockNovaSonicEndpointingSensitivity =
 const BEDROCK_NOVA_SONIC_DEFAULT_MAX_TOKENS = 1024;
 const BEDROCK_NOVA_SONIC_DEFAULT_TOP_P = 0.9;
 const BEDROCK_NOVA_SONIC_DEFAULT_TEMPERATURE = 0.7;
+const BEDROCK_NOVA_SONIC_DEFAULT_ACKNOWLEDGE_AFTER_MS = 1_200;
+const BEDROCK_NOVA_SONIC_MAX_ACKNOWLEDGE_AFTER_MS = 30_000;
 
 export type BedrockNovaSonicConfig = {
   model: string;
@@ -51,6 +53,7 @@ export type BedrockNovaSonicConfig = {
   maxTokens: number;
   endpointingSensitivity?: BedrockNovaSonicEndpointingSensitivity;
   consultPolicy: BedrockNovaSonicConsultPolicy;
+  acknowledgeAfterMs: number;
   awsProfile?: string;
 };
 
@@ -78,6 +81,24 @@ function readMaxTokens(raw: Record<string, unknown>): number {
   }
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
     throw new Error("Amazon Nova Sonic maxTokens must be a positive integer");
+  }
+  return value;
+}
+
+function readAcknowledgeAfterMs(raw: Record<string, unknown>): number {
+  const value = raw.acknowledgeAfterMs;
+  if (value === undefined || value === null) {
+    return BEDROCK_NOVA_SONIC_DEFAULT_ACKNOWLEDGE_AFTER_MS;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > BEDROCK_NOVA_SONIC_MAX_ACKNOWLEDGE_AFTER_MS
+  ) {
+    throw new Error(
+      `Amazon Nova Sonic acknowledgeAfterMs must be an integer from 0 to ${BEDROCK_NOVA_SONIC_MAX_ACKNOWLEDGE_AFTER_MS}`,
+    );
   }
   return value;
 }
@@ -149,6 +170,7 @@ function normalizeBedrockNovaSonicConfig(
       readEnum(raw.consultPolicy, BEDROCK_NOVA_SONIC_CONSULT_POLICIES, "consultPolicy", (value) =>
         value.toLowerCase(),
       ) ?? "auto",
+    acknowledgeAfterMs: readAcknowledgeAfterMs(raw),
     ...(awsProfile ? { awsProfile } : {}),
   };
 }
