@@ -10,7 +10,7 @@ import {
 import type { HttpRequest } from "@smithy/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveBedrockRuntimeClientConfig } from "./bedrock-client.js";
-import { resolveBedrockNovaSonicClientConfig } from "./nova-sonic-stream.js";
+import { resolveBedrockNovaSonicClientConfig, toNovaSonicError } from "./nova-sonic-stream.js";
 
 const SONIC_MODEL = "amazon.nova-2-5-sonic";
 
@@ -93,13 +93,18 @@ describe("amazon-bedrock Nova Sonic SigV4 client", () => {
 
   it("signs with SigV4 from the default chain even when AWS_BEARER_TOKEN_BEDROCK is set", async () => {
     const config = await resolveBedrockNovaSonicClientConfig({ region: "us-east-1" }, SONIC_MODEL);
-    const { authorization } = await captureSignedRequest(config);
+    const { authorization, error } = await captureSignedRequest(config);
 
     expect(config.token).toBeUndefined();
     expect(authorization).toMatch(
       /^AWS4-HMAC-SHA256 Credential=AKIAENVIRONMENT\/\d{8}\/us-east-1\/bedrock\/aws4_request, /,
     );
     expect(authorization).not.toContain("bedrock-api-key");
+    const surfaced = toNovaSonicError(error);
+    expect(surfaced.message).toBe(
+      "Nova Sonic: AccessDeniedException: This operation does not support API Keys",
+    );
+    expect(surfaced).toMatchObject({ status: 403, requestId: "req-sigv4" });
   });
 
   it("signs with SigV4 credentials from the awsProfile credential_process", async () => {

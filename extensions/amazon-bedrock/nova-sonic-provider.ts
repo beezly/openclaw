@@ -211,6 +211,7 @@ export function createBedrockNovaSonicRealtimeVoiceProvider(
         deps: {
           ...(deps.createStreams ? { createStreams: deps.createStreams } : {}),
           ...(deps.timing ? { timing: deps.timing } : {}),
+          ...(deps.logger ? { logger: deps.logger } : {}),
         },
       });
     },
