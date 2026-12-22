@@ -349,6 +349,7 @@ openclaw models list
                 maxTokens: 1024,
                 endpointingSensitivity: "MEDIUM",
                 consultPolicy: "auto",
+                awsProfile: "bedrock-sonic",
               },
             },
           },
@@ -370,6 +371,7 @@ openclaw models list
     | `maxTokens`              | Positive integer                      | `1024`                  |
     | `endpointingSensitivity` | `HIGH`, `MEDIUM`, or `LOW`            | Model default           |
     | `consultPolicy`          | `auto` or `always`                    | `auto`                  |
+    | `awsProfile`             | AWS shared-config profile name        | Default credential chain |
 
     Voices: `matthew` and `tiffany` (both polyglot), `amy`, `olivia`, `kiara`,
     `arjun`, `ambre`, `florian`, `beatrice`, `lorenzo`, `tina`, `lennart`, `lupe`,
@@ -392,11 +394,81 @@ openclaw models list
     one. An agent consult that finishes after its stream closed is delivered to
     the new stream as a message.
 
-    Realtime voice uses the same AWS credentials and region as Bedrock text
-    models: the region from `models.providers.amazon-bedrock.baseUrl`, then
+    Realtime voice uses the same region as Bedrock text models: the region from
+    `models.providers.amazon-bedrock.baseUrl`, then
     `plugins.entries.amazon-bedrock.config.discovery.region`, then `AWS_REGION`
-    or `AWS_DEFAULT_REGION`, then `us-east-1` when no AWS profile is set. The IAM
-    identity needs `bedrock:InvokeModel` on the Nova Sonic model.
+    or `AWS_DEFAULT_REGION`, then the `awsProfile` region, then `us-east-1`.
+
+    **Credentials.** Nova Sonic needs IAM credentials signed with SigV4. Bedrock
+    API keys (`AWS_BEARER_TOKEN_BEDROCK`) don't work for bidirectional streaming:
+    Bedrock answers `AccessDeniedException: This operation does not support API
+    Keys`. OpenClaw always signs Nova Sonic streams with SigV4 and never sends a
+    Bedrock API key on them, even when `AWS_BEARER_TOKEN_BEDROCK` is set. Text
+    models keep using the API key.
+
+    - Set `realtimeVoice.awsProfile` to an AWS shared-config profile that Nova
+      Sonic should use. Profiles with `credential_process` (for example, IAM
+      Roles Anywhere), SSO, `role_arn` and static keys all work. Only Nova Sonic
+      uses this profile.
+    - Without `awsProfile`, Nova Sonic uses the default AWS credential chain:
+      `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, web
+      identity, container credentials, or the EC2 instance role.
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "amazon-bedrock": {
+            config: {
+              realtimeVoice: { awsProfile: "bedrock-sonic" },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    ```ini
+    # ~/.aws/config of the user that runs the Gateway
+    [profile bedrock-sonic]
+    region = us-east-1
+    credential_process = /usr/local/bin/aws_signing_helper credential-process --certificate /path/cert.pem --private-key /path/key.pem --trust-anchor-arn arn:aws:rolesanywhere:... --profile-arn arn:aws:rolesanywhere:... --role-arn arn:aws:iam::123456789012:role/bedrock-sonic
+    ```
+
+    Talk lists Nova Sonic as configured when `awsProfile` is set or a SigV4
+    credential source is present: access keys, `AWS_PROFILE`, web identity or
+    container credentials, or credentials that the default chain resolves. A
+    Bedrock API key alone doesn't count.
+
+    The IAM identity needs `bedrock:InvokeModel` on the Nova Sonic foundation
+    model. The Bedrock API reference says `InvokeModelWithBidirectionalStream`
+    "requires permission for the `bedrock:InvokeModel` action". There's no
+    separate IAM action for bidirectional streaming. A minimal policy:
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "bedrock:InvokeModel",
+          "Resource": [
+            "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-5-sonic",
+            "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-sonic-v1:0"
+          ]
+        }
+      ]
+    }
+    ```
+
+    Use the region your Talk sessions run in. The AWS docs don't mention the
+    API-key limitation; the error above is what Bedrock returns.
+
+    When a Nova Sonic stream fails, the Gateway log has a warning with the
+    Nova Sonic session ID, the AWS error name and message, and the AWS request
+    ID, for example `Amazon Nova Sonic session 3f2c… connect failed: Nova Sonic:
+    AccessDeniedException: This operation does not support API Keys`. Talk
+    clients see a summary, such as "Realtime provider authentication failed".
 
     <Note>
     Nova Sonic needs an HTTP/2 connection to Bedrock. HTTP proxy settings that
