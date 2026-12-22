@@ -105,6 +105,7 @@
           "maxTokens": { "type": "integer", "minimum": 1 },
           "endpointingSensitivity": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
           "consultPolicy": { "type": "string", "enum": ["auto", "always"] },
+          "acknowledgeAfterMs": { "type": "integer", "minimum": 0, "maximum": 30000 },
           "awsProfile": { "type": "string" }
         }
       }
@@ -177,6 +178,10 @@
     "realtimeVoice.consultPolicy": {
       "label": "Consult Policy",
       "help": "auto lets Nova Sonic decide when to ask the OpenClaw agent through openclaw_agent_consult. always asks it to consult before every substantive answer."
+    },
+    "realtimeVoice.acknowledgeAfterMs": {
+      "label": "Acknowledge After (ms)",
+      "help": "How long an agent consult can run before OpenClaw asks Nova Sonic to say a short acknowledgment in its own voice, at most once per consult and only while you and Nova Sonic are both quiet. 0 turns it off. Default 1200."
     },
     "realtimeVoice.awsProfile": {
       "label": "AWS Profile",
