@@ -1,5 +1,5 @@
 ---
-summary: "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support."
+summary: "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, guardrail support, and Nova Sonic realtime voice."
 read_when:
   - You are installing, configuring, or auditing the amazon-bedrock plugin
 title: "Amazon Bedrock plugin reference"
@@ -10,7 +10,7 @@ Run `pnpm plugins:inventory:gen` to rebuild it. Hand-written text survives only
 between the openclaw-plugin-reference:manual-start and
 openclaw-plugin-reference:manual-end comment markers. -->
 
-OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support.
+OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, guardrail support, and Nova Sonic realtime voice.
 
 ## Distribution
 
@@ -20,7 +20,7 @@ OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and gu
 ## Surface
 
 - Providers: `amazon-bedrock`
-- Contracts: `embeddingProviders`
+- Contracts: `embeddingProviders`, `realtimeVoiceProviders`
 
 ## Related docs
 

@@ -110,14 +110,17 @@ These repository plugins serve realtime transcription, and availability on your 
 
 These repository plugins serve realtime voice, and availability on your host depends on installation, configuration, and credentials.
 
-| Provider id          | Plugin                              | Availability         |
-| -------------------- | ----------------------------------- | -------------------- |
-| `google`             | [google](/plugins/reference/google) | Included in OpenClaw |
-| `grok-voice`         | [xai](/plugins/reference/xai)       | Included in OpenClaw |
-| `openai`             | [openai](/plugins/reference/openai) | Included in OpenClaw |
-| `vllm-omni-duplex`   | [vllm](/plugins/reference/vllm)     | Included in OpenClaw |
-| `xai`                | [xai](/plugins/reference/xai)       | Included in OpenClaw |
-| `xai-realtime-voice` | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+| Provider id          | Plugin                                              | Availability                                                         |
+| -------------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| `amazon-bedrock`     | [amazon-bedrock](/plugins/reference/amazon-bedrock) | [Install separately](/plugins/reference/amazon-bedrock#distribution) |
+| `amazon-nova-sonic`  | [amazon-bedrock](/plugins/reference/amazon-bedrock) | [Install separately](/plugins/reference/amazon-bedrock#distribution) |
+| `google`             | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
+| `grok-voice`         | [xai](/plugins/reference/xai)                       | Included in OpenClaw                                                 |
+| `nova-sonic`         | [amazon-bedrock](/plugins/reference/amazon-bedrock) | [Install separately](/plugins/reference/amazon-bedrock#distribution) |
+| `openai`             | [openai](/plugins/reference/openai)                 | Included in OpenClaw                                                 |
+| `vllm-omni-duplex`   | [vllm](/plugins/reference/vllm)                     | Included in OpenClaw                                                 |
+| `xai`                | [xai](/plugins/reference/xai)                       | Included in OpenClaw                                                 |
+| `xai-realtime-voice` | [xai](/plugins/reference/xai)                       | Included in OpenClaw                                                 |
 
 <!-- openclaw-plugin-inventory:realtime-voice-end -->
 
