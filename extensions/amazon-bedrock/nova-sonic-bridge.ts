@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceBargeInOptions,
   RealtimeVoiceBridge,
@@ -35,7 +36,12 @@ import {
   type NovaSonicInputEvent,
   type NovaSonicOutputEvent,
 } from "./nova-sonic-protocol.js";
-import type { NovaSonicStream, NovaSonicStreamClientFactory } from "./nova-sonic-stream.js";
+import {
+  toNovaSonicError,
+  type NovaSonicError,
+  type NovaSonicStream,
+  type NovaSonicStreamClientFactory,
+} from "./nova-sonic-stream.js";
 
 export type NovaSonicRenewalTiming = {
   softMs: number;
@@ -71,6 +77,7 @@ type BedrockNovaSonicBridgeOptions = RealtimeVoiceBridgeCreateRequest & {
   streams: NovaSonicStreamClientFactory;
   timing?: Partial<NovaSonicRenewalTiming>;
   now?: () => number;
+  logger?: Pick<PluginLogger, "warn">;
 };
 
 type NovaSonicContent = { type?: string; role?: string; stage?: "FINAL" | "SPECULATIVE" };
@@ -102,6 +109,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   readonly supportsToolResultSuppression = false;
   readonly handlesInputAudioBargeIn = true;
 
+  readonly sessionId = randomUUID();
   private readonly timing: NovaSonicRenewalTiming;
   private readonly now: () => number;
   private readonly history: NovaSonicHistoryMessage[] = [];
@@ -283,7 +291,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     } catch (error) {
       this.closed = true;
       this.options.streams.destroy();
-      throw error;
+      throw this.logFailure("connect", error);
     }
     if (this.closed) {
       this.retire(generation);
@@ -432,8 +440,10 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     if (generation !== this.active) {
       return;
     }
-    const error =
-      failure instanceof Error ? failure : new Error("Amazon Nova Sonic stream ended unexpectedly");
+    const error = this.logFailure(
+      `generation ${generation.id} stream`,
+      failure ?? new Error("stream ended unexpectedly"),
+    );
     this.options.onEvent?.({
       direction: "client",
       type: "session.reconnect.scheduled",
@@ -454,7 +464,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       if (this.closed) {
         return;
       }
-      this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      this.options.onError?.(this.logFailure("reconnect", error));
       await this.reconnect(cause);
     }
   }
@@ -805,8 +815,17 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
         type: "session.renewal.failed",
         detail: `reason=${reason}`,
       });
-      this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      this.options.onError?.(this.logFailure(`renewal (${reason})`, error));
     }
+  }
+
+  private logFailure(phase: string, error: unknown): NovaSonicError {
+    const normalized = toNovaSonicError(error);
+    const requestId = normalized.requestId ? ` requestId=${normalized.requestId}` : "";
+    this.options.logger?.warn(
+      `Amazon Nova Sonic session ${this.sessionId} ${phase} failed: ${normalized.message}${requestId}`,
+    );
+    return normalized;
   }
 
   private async renew(reason: string, options: { force?: boolean } = {}): Promise<void> {
