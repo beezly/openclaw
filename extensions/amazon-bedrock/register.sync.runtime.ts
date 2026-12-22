@@ -245,7 +245,9 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     delete (inferenceConfig as Record<string, unknown>).temperature;
   }
 
-  api.registerRealtimeVoiceProvider(createBedrockNovaSonicRealtimeVoiceProvider());
+  api.registerRealtimeVoiceProvider(
+    createBedrockNovaSonicRealtimeVoiceProvider({ logger: api.logger }),
+  );
 
   api.registerProvider({
     id: providerId,
