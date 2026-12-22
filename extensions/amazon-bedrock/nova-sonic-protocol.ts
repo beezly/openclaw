@@ -1,5 +1,6 @@
 import type { RealtimeVoiceTool } from "openclaw/plugin-sdk/realtime-voice";
 import type { BedrockNovaSonicConfig } from "./nova-sonic-config.js";
+import { describeNovaSonicTool } from "./nova-sonic-prompt.js";
 
 export const NOVA_SONIC_INPUT_SAMPLE_RATE_HZ = 16_000;
 const NOVA_SONIC_OUTPUT_SAMPLE_RATE_HZ = 24_000;
@@ -55,7 +56,7 @@ function buildNovaSonicToolSpecs(tools: readonly RealtimeVoiceTool[] | undefined
   return (tools ?? []).map((tool) => ({
     toolSpec: {
       name: tool.name,
-      description: tool.description,
+      description: describeNovaSonicTool(tool),
       inputSchema: { json: JSON.stringify(tool.parameters) },
     },
   }));
