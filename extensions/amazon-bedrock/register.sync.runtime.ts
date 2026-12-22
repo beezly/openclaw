@@ -29,6 +29,10 @@ import {
 import { extractBedrockRegionFromBaseUrl, resolveBedrockProviderRegion } from "./bedrock-region.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
+import {
+  createBedrockNovaSonicRealtimeVoiceProvider,
+  type BedrockNovaSonicPluginConfig,
+} from "./nova-sonic-provider.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
@@ -44,7 +48,7 @@ type GuardrailConfig = {
   trace?: "enabled" | "disabled" | "enabled_full";
 };
 
-type AmazonBedrockPluginConfig = {
+type AmazonBedrockPluginConfig = BedrockNovaSonicPluginConfig & {
   discovery?: BedrockDiscoveryConfig;
   guardrail?: GuardrailConfig;
 };
@@ -238,6 +242,8 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     }
     delete (inferenceConfig as Record<string, unknown>).temperature;
   }
+
+  api.registerRealtimeVoiceProvider(createBedrockNovaSonicRealtimeVoiceProvider());
 
   api.registerProvider({
     id: providerId,
