@@ -13,7 +13,7 @@ import {
   BEDROCK_NOVA_SONIC_VOICES,
   resolveBedrockNovaSonicConfig,
 } from "./nova-sonic-config.js";
-import { resolveNovaSonicTimeZone } from "./nova-sonic-prompt.js";
+import { NOVA_SONIC_ACKNOWLEDGE_TEXT, resolveNovaSonicTimeZone } from "./nova-sonic-prompt.js";
 import type { NovaSonicInputEvent, NovaSonicOutputEvent } from "./nova-sonic-protocol.js";
 import {
   createBedrockNovaSonicRealtimeVoiceProvider,
@@ -329,7 +329,14 @@ describe("amazon-bedrock Nova Sonic config", () => {
       maxTokens: 2048,
       endpointingSensitivity: "LOW",
       consultPolicy: "always",
+      acknowledgeAfterMs: 1_200,
     });
+    expect(
+      resolveBedrockNovaSonicConfig({
+        pluginConfig: { realtimeVoice: { acknowledgeAfterMs: 2_000 } },
+        rawConfig: { acknowledgeAfterMs: 0 },
+      }).acknowledgeAfterMs,
+    ).toBe(0);
     expect(
       resolveBedrockNovaSonicConfig({
         pluginConfig: { realtimeVoice: { awsProfile: " bedrock-sonic " } },
@@ -356,6 +363,14 @@ describe("amazon-bedrock Nova Sonic config", () => {
     expect(() =>
       resolveBedrockNovaSonicConfig({ pluginConfig: undefined, rawConfig: { consultPolicy: "x" } }),
     ).toThrow('consultPolicy "x" is not supported');
+    for (const acknowledgeAfterMs of [-1, 1.5, 30_001, "1200"]) {
+      expect(() =>
+        resolveBedrockNovaSonicConfig({
+          pluginConfig: undefined,
+          rawConfig: { acknowledgeAfterMs },
+        }),
+      ).toThrow("acknowledgeAfterMs must be an integer from 0 to 30000");
+    }
   });
 
   it("resolves the region the same way as the Bedrock text provider", () => {
@@ -1185,6 +1200,181 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
     },
     { contentEnd: { contentId: `c-${toolUseId}`, type: "TOOL", stopReason: "TOOL_USE" } },
   ];
+
+  const acknowledgementsSent = (stream: FakeNovaSonicStream) =>
+    stream.sentOfType("textInput").filter((input) => input.content === NOVA_SONIC_ACKNOWLEDGE_TEXT);
+
+  const acknowledgementEvents = (harness: ReturnType<typeof createHarness>) =>
+    harness.callbacks.onEvent.mock.calls
+      .map(([event]) => event as { type: string; detail?: string })
+      .filter((event) => event.type.startsWith("nova_sonic.acknowledgement."))
+      .map((event) => [event.type.replace("nova_sonic.acknowledgement.", ""), event.detail]);
+
+  describe("tool-call acknowledgement", () => {
+    it("asks Sonic once to acknowledge a slow consult in its own voice and keeps the nudge out of the transcript", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, [
+        ...userTranscript("u1", "What's on my calendar?"),
+        ...consultCall("tool-1"),
+      ]);
+      await flush();
+
+      await harness.advance(1_100);
+      expect(acknowledgementsSent(stream)).toHaveLength(0);
+      await harness.advance(100);
+      expect(acknowledgementsSent(stream)).toHaveLength(1);
+      const nudgeIndex = stream.sent.findIndex(
+        (entry) =>
+          (entry.event.textInput as { content?: string } | undefined)?.content ===
+          NOVA_SONIC_ACKNOWLEDGE_TEXT,
+      );
+      expect(stream.sent[nudgeIndex - 1]!.event.contentStart).toMatchObject({
+        type: "TEXT",
+        role: "USER",
+        interactive: true,
+      });
+      expect(NOVA_SONIC_ACKNOWLEDGE_TEXT).not.toContain("openclaw_agent_consult");
+
+      emitAll(stream, [
+        ...assistantText("s1", "SPECULATIVE", "I'm checking your calendar now."),
+        ...audioTurn("a1"),
+        ...assistantText("f1", "FINAL", "I'm checking your calendar now."),
+      ]);
+      await flush();
+      await harness.advance(5_000);
+      void harness.bridge.submitToolResult("tool-1", { result: "Dentist at ten tomorrow." });
+      emitAll(stream, [
+        ...assistantText("s2", "SPECULATIVE", "You have the dentist at ten tomorrow."),
+        ...audioTurn("a2"),
+        ...assistantText("f2", "FINAL", "You have the dentist at ten tomorrow."),
+      ]);
+      await flush();
+
+      expect(acknowledgementsSent(stream)).toHaveLength(1);
+      expect(acknowledgementEvents(harness)).toEqual([["sent", undefined]]);
+      expect(harness.callbacks.onToolCall).toHaveBeenCalledOnce();
+      expect(stream.sentOfType("toolResult")).toHaveLength(1);
+      expect(finalTranscripts(harness)).toEqual([
+        ["user", "What's on my calendar?"],
+        ["assistant", "I'm checking your calendar now."],
+        ["assistant", "You have the dentist at ten tomorrow."],
+      ]);
+
+      await harness.advance(61_000);
+      expect(harness.streams).toHaveLength(2);
+      expect(replayedText(harness.streams[1]!)).toEqual([
+        "What's on my calendar?",
+        "I'm checking your calendar now. You have the dentist at ten tomorrow.",
+      ]);
+    });
+
+    it("stays silent when the consult result arrives first", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, [
+        ...userTranscript("u1", "What's on my calendar?"),
+        ...consultCall("tool-1"),
+      ]);
+      await flush();
+      await harness.advance(600);
+      void harness.bridge.submitToolResult("tool-1", { result: "Nothing booked." });
+      await harness.advance(5_000);
+
+      expect(acknowledgementsSent(stream)).toHaveLength(0);
+      expect(acknowledgementEvents(harness)).toEqual([["skipped", "reason=result"]]);
+    });
+
+    it("cancels the acknowledgement when the user speaks, is transcribed or barges in", async () => {
+      const cases: Array<[string, (harness: ReturnType<typeof createHarness>) => void]> = [
+        ["user-spoke", (harness) => harness.bridge.sendAudio(tone(4_800, 8_000))],
+        [
+          "user-spoke",
+          (harness) => emitAll(harness.streams[0]!, userTranscript("u2", "Also my emails.")),
+        ],
+        ["barge-in", (harness) => harness.bridge.handleBargeIn?.({ audioPlaybackActive: true })],
+      ];
+      for (const [reason, interrupt] of cases) {
+        const harness = createHarness();
+        const stream = await connect(harness);
+        emitAll(stream, [...userTranscript("u1", "What's on my calendar?"), ...consultCall("t")]);
+        await flush();
+        await harness.advance(500);
+        interrupt(harness);
+        await flush();
+        await harness.advance(5_000);
+
+        expect(acknowledgementsSent(stream)).toHaveLength(0);
+        expect(acknowledgementEvents(harness)).toEqual([["skipped", `reason=${reason}`]]);
+      }
+    });
+
+    it("skips the acknowledgement when the user is still talking at the deadline", async () => {
+      const harness = createHarness({ providerConfig: { acknowledgeAfterMs: 400 } });
+      const stream = await connect(harness);
+      harness.bridge.sendAudio(tone(4_800, 8_000));
+      emitAll(stream, [...userTranscript("u1", "What's on my calendar?"), ...consultCall("t")]);
+      await flush();
+      await harness.advance(400);
+
+      expect(acknowledgementsSent(stream)).toHaveLength(0);
+      expect(acknowledgementEvents(harness)).toEqual([["skipped", "reason=user-spoke"]]);
+    });
+
+    it("leaves the turn to Sonic when it is already speaking", async () => {
+      const spokeFirst = createHarness();
+      const first = await connect(spokeFirst);
+      emitAll(first, [
+        ...userTranscript("u1", "What's on my calendar?"),
+        ...assistantText("s1", "SPECULATIVE", "Let me look."),
+        ...audioTurn("a1"),
+        ...consultCall("t"),
+      ]);
+      await flush();
+      await spokeFirst.advance(5_000);
+      expect(acknowledgementsSent(first)).toHaveLength(0);
+      expect(acknowledgementEvents(spokeFirst)).toEqual([["skipped", "reason=model-spoke"]]);
+
+      const speaking = createHarness();
+      const second = await connect(speaking);
+      emitAll(second, [...userTranscript("u1", "What's on my calendar?"), ...consultCall("t")]);
+      await flush();
+      emitAll(second, assistantText("s1", "SPECULATIVE", "One moment."));
+      await flush();
+      await speaking.advance(1_200);
+      expect(acknowledgementsSent(second)).toHaveLength(0);
+      expect(acknowledgementEvents(speaking)).toEqual([["skipped", "reason=model-spoke"]]);
+    });
+
+    it("acknowledges only consult calls, after the configured delay, unless turned off", async () => {
+      const otherTool = createHarness();
+      const other = await connect(otherTool);
+      emitAll(other, [
+        ...userTranscript("u1", "Stop that."),
+        ...consultCall("t", "openclaw_agent_control"),
+      ]);
+      await flush();
+      await otherTool.advance(5_000);
+      expect(acknowledgementsSent(other)).toHaveLength(0);
+
+      const off = createHarness({ providerConfig: { acknowledgeAfterMs: 0 } });
+      const silent = await connect(off);
+      emitAll(silent, [...userTranscript("u1", "What's on my calendar?"), ...consultCall("t")]);
+      await flush();
+      await off.advance(5_000);
+      expect(acknowledgementsSent(silent)).toHaveLength(0);
+      expect(acknowledgementEvents(off)).toEqual([]);
+
+      const slow = createHarness({ providerConfig: { acknowledgeAfterMs: 3_000 } });
+      const delayed = await connect(slow);
+      emitAll(delayed, [...userTranscript("u1", "What's on my calendar?"), ...consultCall("t")]);
+      await flush();
+      await slow.advance(2_900);
+      expect(acknowledgementsSent(delayed)).toHaveLength(0);
+      await slow.advance(100);
+      expect(acknowledgementsSent(delayed)).toHaveLength(1);
+    });
+  });
 
   describe("system prompt", () => {
     const coreTalkInstructions = [
