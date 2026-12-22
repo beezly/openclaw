@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import type {
   RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceTool,
@@ -15,7 +14,7 @@ import {
 import type { NovaSonicInputEvent, NovaSonicOutputEvent } from "./nova-sonic-protocol.js";
 import {
   createBedrockNovaSonicRealtimeVoiceProvider,
-  hasBedrockAwsAuthEnvMarker,
+  hasBedrockSigV4EnvMarker,
 } from "./nova-sonic-provider.js";
 import { resolveBedrockNovaSonicRuntimeTarget } from "./nova-sonic-runtime.js";
 import type { NovaSonicStream, NovaSonicStreamClientFactory } from "./nova-sonic-stream.js";
@@ -253,13 +252,27 @@ describe("amazon-bedrock Nova Sonic realtime voice registration", () => {
     ]);
   });
 
-  it("reports configured from the same AWS auth markers as Bedrock discovery", async () => {
+  it("reports configured only for SigV4 credential sources, never a Bedrock API key", async () => {
     const make = (env: NodeJS.ProcessEnv, hasCredentials = false) =>
       createBedrockNovaSonicRealtimeVoiceProvider({
         env,
         hasCredentials: async () => hasCredentials,
       });
+    const profileCfg = {
+      plugins: {
+        entries: {
+          "amazon-bedrock": { config: { realtimeVoice: { awsProfile: "bedrock-sonic" } } },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    const bearerOnly = { AWS_BEARER_TOKEN_BEDROCK: "bedrock-api-key" };
 
+    expect(make(bearerOnly).isConfigured({ providerConfig: {} })).toBe(false);
+    await expect(make(bearerOnly).isConfiguredAsync?.({ providerConfig: {} })).resolves.toBe(false);
+    expect(make(bearerOnly).isConfigured({ cfg: profileCfg, providerConfig: {} })).toBe(true);
+    expect(make(bearerOnly).isConfigured({ providerConfig: { awsProfile: "bedrock-sonic" } })).toBe(
+      true,
+    );
     expect(make({ AWS_PROFILE: "default" }).isConfigured({ providerConfig: {} })).toBe(true);
     expect(
       make({ AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "secret" }).isConfigured({
@@ -267,21 +280,24 @@ describe("amazon-bedrock Nova Sonic realtime voice registration", () => {
       }),
     ).toBe(true);
     expect(make({}).isConfigured({ providerConfig: {} })).toBe(false);
-    await expect(make({}).isConfiguredAsync?.({ providerConfig: {} })).resolves.toBe(false);
     await expect(make({}, true).isConfiguredAsync?.({ providerConfig: {} })).resolves.toBe(true);
   });
 });
 
 describe("amazon-bedrock Nova Sonic auth markers", () => {
   it.each([
-    {},
-    { AWS_PROFILE: "default" },
-    { AWS_PROFILE: "  " },
-    { AWS_BEARER_TOKEN_BEDROCK: "token" },
-    { AWS_ACCESS_KEY_ID: "id" },
-    { AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "secret" },
-  ])("matches the Bedrock discovery env check for %j", (env) => {
-    expect(hasBedrockAwsAuthEnvMarker(env)).toBe(resolveAwsSdkEnvVarName(env) !== undefined);
+    [{}, false],
+    [{ AWS_BEARER_TOKEN_BEDROCK: "token" }, false],
+    [{ AWS_PROFILE: "  " }, false],
+    [{ AWS_ACCESS_KEY_ID: "id" }, false],
+    [{ AWS_WEB_IDENTITY_TOKEN_FILE: "/token" }, false],
+    [{ AWS_PROFILE: "default" }, true],
+    [{ AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "secret" }, true],
+    [{ AWS_WEB_IDENTITY_TOKEN_FILE: "/token", AWS_ROLE_ARN: "arn:aws:iam::1:role/r" }, true],
+    [{ AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials" }, true],
+    [{ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials" }, true],
+  ])("treats %j as a SigV4 source: %s", (env, expected) => {
+    expect(hasBedrockSigV4EnvMarker(env)).toBe(expected);
   });
 });
 
@@ -303,6 +319,18 @@ describe("amazon-bedrock Nova Sonic config", () => {
       endpointingSensitivity: "LOW",
       consultPolicy: "always",
     });
+    expect(
+      resolveBedrockNovaSonicConfig({
+        pluginConfig: { realtimeVoice: { awsProfile: " bedrock-sonic " } },
+        rawConfig: {},
+      }).awsProfile,
+    ).toBe("bedrock-sonic");
+    expect(
+      resolveBedrockNovaSonicConfig({
+        pluginConfig: { realtimeVoice: { awsProfile: "bedrock-sonic" } },
+        rawConfig: { awsProfile: "other" },
+      }).awsProfile,
+    ).toBe("other");
   });
 
   it("rejects voices Nova Sonic does not offer", () => {
@@ -336,6 +364,36 @@ describe("amazon-bedrock Nova Sonic config", () => {
       region: "us-west-2",
     });
     expect(resolveBedrockNovaSonicRuntimeTarget(undefined, undefined)).toEqual({});
+    expect(resolveBedrockNovaSonicRuntimeTarget(cfg, "us-west-2", "bedrock-sonic")).toEqual({
+      region: "eu-north-1",
+      baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com",
+      awsProfile: "bedrock-sonic",
+    });
+  });
+
+  it("passes the configured awsProfile to the Sonic stream client", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness({
+        cfg: {
+          plugins: {
+            entries: {
+              "amazon-bedrock": {
+                config: {
+                  discovery: { region: "us-east-1" },
+                  realtimeVoice: { awsProfile: "bedrock-sonic" },
+                },
+              },
+            },
+          },
+        } as unknown as OpenClawConfig,
+      });
+      await connect(harness);
+      expect(harness.targets).toEqual([{ region: "us-east-1", awsProfile: "bedrock-sonic" }]);
+      void harness.bridge.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses requests Nova Sonic cannot serve", () => {

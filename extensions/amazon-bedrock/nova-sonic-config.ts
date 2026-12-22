@@ -51,6 +51,7 @@ export type BedrockNovaSonicConfig = {
   maxTokens: number;
   endpointingSensitivity?: BedrockNovaSonicEndpointingSensitivity;
   consultPolicy: BedrockNovaSonicConsultPolicy;
+  awsProfile?: string;
 };
 
 const CONFIG_PATH = "plugins.entries.amazon-bedrock.config.realtimeVoice";
@@ -127,6 +128,7 @@ function normalizeBedrockNovaSonicConfig(
     ),
   );
   const raw = { ...pluginDefaults, ...overrides };
+  const awsProfile = normalizeOptionalString(raw.awsProfile);
   const endpointingSensitivity = readEnum(
     raw.endpointingSensitivity,
     BEDROCK_NOVA_SONIC_ENDPOINTING_SENSITIVITIES,
@@ -147,6 +149,7 @@ function normalizeBedrockNovaSonicConfig(
       readEnum(raw.consultPolicy, BEDROCK_NOVA_SONIC_CONSULT_POLICIES, "consultPolicy", (value) =>
         value.toLowerCase(),
       ) ?? "auto",
+    ...(awsProfile ? { awsProfile } : {}),
   };
 }
 
@@ -169,4 +172,5 @@ export function resolveBedrockNovaSonicConfig(params: {
 export type BedrockNovaSonicRuntimeTarget = {
   region?: string;
   baseUrl?: string;
+  awsProfile?: string;
 };

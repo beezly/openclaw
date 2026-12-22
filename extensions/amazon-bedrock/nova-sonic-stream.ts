@@ -1,5 +1,6 @@
 import type {
   BedrockRuntimeClient,
+  BedrockRuntimeClientConfig,
   InvokeModelWithBidirectionalStreamInput,
   InvokeModelWithBidirectionalStreamOutput,
 } from "@aws-sdk/client-bedrock-runtime";
@@ -109,31 +110,45 @@ export async function* decodeNovaSonicOutput(
   }
 }
 
+export async function resolveBedrockNovaSonicClientConfig(
+  target: BedrockNovaSonicRuntimeTarget,
+  modelId: string,
+): Promise<BedrockRuntimeClientConfig> {
+  const { resolveBedrockRuntimeClientConfig } = await import("./bedrock-client.js");
+  const { token: _bearer, ...shared } = resolveBedrockRuntimeClientConfig({
+    modelId,
+    baseUrl: target.baseUrl,
+    options: {
+      region: target.region,
+      ...(target.awsProfile ? { profile: target.awsProfile } : {}),
+    },
+  });
+  return {
+    ...shared,
+    authSchemePreference: ["sigv4"],
+    maxAttempts: 1,
+  };
+}
+
 export function createBedrockNovaSonicStreamClientFactory(
   target: BedrockNovaSonicRuntimeTarget,
 ): NovaSonicStreamClientFactory {
   let client: Promise<BedrockRuntimeClient> | undefined;
   let destroyed = false;
   const loadClient = async (modelId: string) => {
-    const [{ BedrockRuntimeClient }, { NodeHttp2Handler }, { resolveBedrockRuntimeClientConfig }] =
-      await Promise.all([
-        import("@aws-sdk/client-bedrock-runtime"),
-        import("@smithy/node-http-handler"),
-        import("./bedrock-client.js"),
-      ]);
+    const [{ BedrockRuntimeClient }, { NodeHttp2Handler }, config] = await Promise.all([
+      import("@aws-sdk/client-bedrock-runtime"),
+      import("@smithy/node-http-handler"),
+      resolveBedrockNovaSonicClientConfig(target, modelId),
+    ]);
     return new BedrockRuntimeClient({
-      ...resolveBedrockRuntimeClientConfig({
-        modelId,
-        baseUrl: target.baseUrl,
-        options: { region: target.region },
-      }),
+      ...config,
       requestHandler: new NodeHttp2Handler({
         requestTimeout: NOVA_SONIC_HTTP2_TIMEOUT_MS,
         sessionTimeout: NOVA_SONIC_HTTP2_TIMEOUT_MS,
         disableConcurrentStreams: false,
         maxConcurrentStreams: 4,
       }),
-      maxAttempts: 1,
     });
   };
   return {

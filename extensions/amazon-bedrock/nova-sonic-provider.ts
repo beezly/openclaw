@@ -43,17 +43,19 @@ function readDiscoveryRegion(pluginConfig: Record<string, unknown> | undefined) 
   return normalizeOptionalString(asOptionalObjectRecord(pluginConfig?.discovery)?.region);
 }
 
-export function hasBedrockAwsAuthEnvMarker(env: NodeJS.ProcessEnv): boolean {
+export function hasBedrockSigV4EnvMarker(env: NodeJS.ProcessEnv): boolean {
   return Boolean(
-    env.AWS_BEARER_TOKEN_BEDROCK?.trim() ||
     (env.AWS_ACCESS_KEY_ID?.trim() && env.AWS_SECRET_ACCESS_KEY?.trim()) ||
-    env.AWS_PROFILE?.trim(),
+    env.AWS_PROFILE?.trim() ||
+    (env.AWS_WEB_IDENTITY_TOKEN_FILE?.trim() && env.AWS_ROLE_ARN?.trim()) ||
+    env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI?.trim() ||
+    env.AWS_CONTAINER_CREDENTIALS_FULL_URI?.trim(),
   );
 }
 
-async function hasBedrockAwsCredentials(): Promise<boolean> {
-  const { hasAwsCredentials } = await import("./embedding-provider.js");
-  return await hasAwsCredentials();
+async function hasBedrockSigV4Credentials(): Promise<boolean> {
+  const { hasAwsSigV4Credentials } = await import("./embedding-provider.js");
+  return await hasAwsSigV4Credentials();
 }
 
 function assertBedrockNovaSonicRequestSupported(req: RealtimeVoiceBridgeCreateRequest): void {
@@ -171,6 +173,13 @@ export function createBedrockNovaSonicRealtimeVoiceProvider(
 ): RealtimeVoiceProviderPlugin {
   const resolveConfig = (cfg: OpenClawConfig | undefined, rawConfig: Record<string, unknown>) =>
     resolveBedrockNovaSonicConfig({ rawConfig, pluginConfig: readBedrockPluginConfig(cfg) });
+  const hasSigV4Source = (cfg: OpenClawConfig | undefined, rawConfig: Record<string, unknown>) => {
+    let awsProfile: string | undefined;
+    try {
+      awsProfile = resolveConfig(cfg, rawConfig).awsProfile;
+    } catch {}
+    return Boolean(awsProfile) || hasBedrockSigV4EnvMarker(deps.env ?? process.env);
+  };
   return {
     id: BEDROCK_NOVA_SONIC_PROVIDER_ID,
     label: "Amazon Nova Sonic",
@@ -188,10 +197,10 @@ export function createBedrockNovaSonicRealtimeVoiceProvider(
     },
     resolveConfig: ({ cfg, rawConfig }) => resolveConfig(cfg, rawConfig),
     resolveConfigAsync: async ({ cfg, rawConfig }) => resolveConfig(cfg, rawConfig),
-    isConfigured: () => hasBedrockAwsAuthEnvMarker(deps.env ?? process.env),
-    isConfiguredAsync: async () =>
-      hasBedrockAwsAuthEnvMarker(deps.env ?? process.env) ||
-      (await (deps.hasCredentials ?? hasBedrockAwsCredentials)()),
+    isConfigured: ({ cfg, providerConfig }) => hasSigV4Source(cfg, providerConfig),
+    isConfiguredAsync: async ({ cfg, providerConfig }) =>
+      hasSigV4Source(cfg, providerConfig) ||
+      (await (deps.hasCredentials ?? hasBedrockSigV4Credentials)()),
     createBridge: (request) => {
       assertBedrockNovaSonicRequestSupported(request);
       const pluginConfig = readBedrockPluginConfig(request.cfg);
