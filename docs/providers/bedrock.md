@@ -506,6 +506,104 @@ openclaw models list
 
   </Accordion>
 
+  <Accordion title="Realtime voice (Talk) with Nova Sonic">
+    The `amazon-bedrock` plugin registers Amazon Nova Sonic as a realtime voice
+    provider for Talk mode. Nova Sonic listens and speaks in one bidirectional
+    stream, and it hands substantive requests to your OpenClaw agent through
+    `openclaw_agent_consult`, so your configured text model still does the work.
+
+    - Default model: `amazon.nova-2-5-sonic` (`amazon.nova-2-sonic-v1:0` also works)
+    - Default voice: `matthew`
+    - Transport: `gateway-relay` (iOS, Android, and Control UI relay paths)
+    - Audio: Talk sends PCM16 24 kHz. OpenClaw resamples it to 16 kHz for Nova Sonic
+      and plays Nova Sonic's 24 kHz PCM16 reply unchanged.
+    - Barge-in: when you talk over Nova Sonic, it stops the reply and OpenClaw clears
+      queued playback.
+    - Regions: Nova Sonic runs only in some Bedrock regions, such as `us-east-1`,
+      `us-west-2`, `eu-north-1`, and `ap-northeast-1`. Check the model in your region
+      before you enable it.
+
+    Select Nova Sonic for Talk on the Gateway:
+
+    ```json5
+    {
+      talk: {
+        realtime: {
+          provider: "amazon-bedrock",
+          mode: "realtime",
+          transport: "gateway-relay",
+          brain: "agent-consult",
+          consultRouting: "provider-direct",
+        },
+      },
+      plugins: {
+        entries: {
+          "amazon-bedrock": {
+            config: {
+              realtimeVoice: {
+                model: "amazon.nova-2-5-sonic",
+                voice: "amy",
+                temperature: 0.7,
+                topP: 0.9,
+                maxTokens: 1024,
+                endpointingSensitivity: "MEDIUM",
+                consultPolicy: "auto",
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    `plugins.entries.amazon-bedrock.config.realtimeVoice` holds the defaults. Values
+    in `talk.realtime.providers.amazon-bedrock` override them, and a voice picked
+    when Talk starts overrides both. Supported keys:
+
+    | Key                      | Values                                | Default                 |
+    | ------------------------ | ------------------------------------- | ----------------------- |
+    | `model`                  | Bedrock Nova Sonic model ID           | `amazon.nova-2-5-sonic` |
+    | `voice`                  | A Nova Sonic voice ID (listed below)  | `matthew`               |
+    | `temperature`            | 0 to 1                                | `0.7`                   |
+    | `topP`                   | 0 to 1                                | `0.9`                   |
+    | `maxTokens`              | Positive integer                      | `1024`                  |
+    | `endpointingSensitivity` | `HIGH`, `MEDIUM`, or `LOW`            | Model default           |
+    | `consultPolicy`          | `auto` or `always`                    | `auto`                  |
+
+    Voices: `matthew` and `tiffany` (both polyglot), `amy`, `olivia`, `kiara`,
+    `arjun`, `ambre`, `florian`, `beatrice`, `lorenzo`, `tina`, `lennart`, `lupe`,
+    `carlos`, `carolina`, and `leo`. OpenClaw rejects other voice IDs at session
+    start.
+
+    With `consultPolicy: "auto"`, Nova Sonic decides when to consult the agent.
+    With `"always"`, OpenClaw tells it to consult before every substantive answer
+    and to answer directly only for greetings and short acknowledgements.
+
+    Nova Sonic answers every spoken turn itself, so use
+    `consultRouting: "provider-direct"`. OpenClaw rejects
+    `"force-agent-consult"` for this provider.
+
+    Nova Sonic closes each stream after 8 minutes. OpenClaw opens a new stream
+    after 6 minutes at the next pause in the conversation, or at 7.5 minutes if
+    no pause comes. It replays recent transcript text into the new stream, so the
+    conversation continues. If Nova Sonic is still speaking at 7.5 minutes, the
+    old stream finishes its sentence while your audio already goes to the new
+    one. An agent consult that finishes after its stream closed is delivered to
+    the new stream as a message.
+
+    Realtime voice uses the same AWS credentials and region as Bedrock text
+    models: the region from `models.providers.amazon-bedrock.baseUrl`, then
+    `plugins.entries.amazon-bedrock.config.discovery.region`, then `AWS_REGION`
+    or `AWS_DEFAULT_REGION`, then `us-east-1` when no AWS profile is set. The IAM
+    identity needs `bedrock:InvokeModel` on the Nova Sonic model.
+
+    <Note>
+    Nova Sonic needs an HTTP/2 connection to Bedrock. HTTP proxy settings that
+    apply to Bedrock text requests don't apply to Nova Sonic streams.
+    </Note>
+
+  </Accordion>
+
   <Accordion title="Notes and caveats">
     - Bedrock requires **model access** enabled in your AWS account/region.
     - Automatic discovery needs the `bedrock:ListFoundationModels` and
