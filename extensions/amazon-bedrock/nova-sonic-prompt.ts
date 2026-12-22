@@ -29,6 +29,9 @@ const MASCULINE_VOICES = new Set(["arjun", "leo", "florian", "lorenzo", "carlos"
 
 const DAYS_AFTER_TOMORROW = 5;
 
+export const NOVA_SONIC_ACKNOWLEDGE_TEXT =
+  "Tell the user in one short, natural sentence that you're working on their request, then wait for the result.";
+
 const CONSULT_TOOL_DESCRIPTION =
   "Ask OpenClaw, the user's own agent, to answer or carry out the user's request with its tools, files, memory and the web. The result holds the words to speak.";
 const CONTROL_TOOL_DESCRIPTION =
