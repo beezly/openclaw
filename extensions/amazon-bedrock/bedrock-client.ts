@@ -48,28 +48,11 @@ export async function createBedrockStreamClient(
       },
     };
   } else {
-    config = {
-      profile: options.profile,
-      ...resolveBedrockRuntimeAuth(options.bearerToken),
-    };
-    const configuredRegion = getConfiguredBedrockRegion(options);
-    const requestRegion = options.region || getBedrockModelArnRegion(model.id) || configuredRegion;
-    const hasConfiguredProfile = hasConfiguredBedrockProfile(options);
-    const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
-    const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
-
-    if (useExplicitEndpoint) {
-      config.endpoint = model.baseUrl;
-    }
-
-    if (requestRegion) {
-      config.region = requestRegion;
-    } else if (endpointRegion && useExplicitEndpoint) {
-      config.region = endpointRegion;
-    } else if (!hasConfiguredProfile) {
-      config.region = "us-east-1";
-    }
-
+    config = resolveBedrockRuntimeClientConfig({
+      modelId: model.id,
+      baseUrl: model.baseUrl,
+      options,
+    });
     const proxyAgents = createHttpProxyAgentsForTarget(model.baseUrl);
     if (proxyAgents) {
       config.requestHandler = new NodeHttpHandler(proxyAgents);
@@ -80,11 +63,44 @@ export async function createBedrockStreamClient(
   return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
 }
 
+export function resolveBedrockRuntimeClientConfig(params: {
+  modelId: string;
+  baseUrl: string | undefined;
+  options: Pick<BedrockOptions, "region" | "profile" | "bearerToken">;
+}): BedrockRuntimeClientConfig {
+  const { options } = params;
+  const config: BedrockRuntimeClientConfig = {
+    profile: options.profile,
+    ...resolveBedrockRuntimeAuth(options.bearerToken),
+  };
+  const configuredRegion = getConfiguredBedrockRegion(options);
+  const requestRegion =
+    options.region || getBedrockModelArnRegion(params.modelId) || configuredRegion;
+  const hasConfiguredProfile = hasConfiguredBedrockProfile(options);
+  const endpointRegion = getStandardBedrockEndpointRegion(params.baseUrl);
+  const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
+
+  if (useExplicitEndpoint && params.baseUrl) {
+    config.endpoint = params.baseUrl;
+  }
+
+  if (requestRegion) {
+    config.region = requestRegion;
+  } else if (endpointRegion && useExplicitEndpoint) {
+    config.region = endpointRegion;
+  } else if (!hasConfiguredProfile) {
+    config.region = "us-east-1";
+  }
+  return config;
+}
+
 function getBedrockModelArnRegion(modelId: string): string | undefined {
   return /^arn:aws(?:-[a-z0-9-]+)?:bedrock:([a-z0-9-]+):/.exec(modelId)?.[1];
 }
 
-export function getConfiguredBedrockRegion(options: BedrockOptions): string | undefined {
+export function getConfiguredBedrockRegion(
+  options: Pick<BedrockOptions, "region">,
+): string | undefined {
   if (typeof process === "undefined") {
     return options.region;
   }
@@ -96,7 +112,7 @@ export function getConfiguredBedrockRegion(options: BedrockOptions): string | un
   );
 }
 
-function hasConfiguredBedrockProfile(options: BedrockOptions): boolean {
+function hasConfiguredBedrockProfile(options: Pick<BedrockOptions, "profile">): boolean {
   if (options.profile) {
     return true;
   }
