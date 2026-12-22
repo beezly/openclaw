@@ -69,9 +69,80 @@ class NovaSonicInputQueue implements AsyncIterable<InvokeModelWithBidirectionalS
   }
 }
 
+const NOVA_SONIC_ERROR_MESSAGE_MAX_CHARS = 500;
+const NOVA_SONIC_ERROR_STATUS: Record<string, number> = {
+  ValidationException: 400,
+  CredentialsProviderError: 401,
+  TokenProviderError: 401,
+  AccessDeniedException: 403,
+  ResourceNotFoundException: 404,
+  ModelTimeoutException: 408,
+  ModelStreamErrorException: 424,
+  ModelErrorException: 424,
+  ModelNotReadyException: 429,
+  ThrottlingException: 429,
+  ServiceQuotaExceededException: 429,
+  InternalServerException: 500,
+  ServiceUnavailableException: 503,
+};
+
+export class NovaSonicError extends Error {
+  readonly status?: number;
+  readonly requestId?: string;
+
+  constructor(
+    name: string,
+    message: string,
+    options: { status?: number; requestId?: string; cause?: unknown } = {},
+  ) {
+    super(name === "Error" ? `Nova Sonic: ${message}` : `Nova Sonic: ${name}: ${message}`, {
+      cause: options.cause,
+    });
+    this.name = name;
+    if (options.status !== undefined) {
+      this.status = options.status;
+    }
+    if (options.requestId) {
+      this.requestId = options.requestId;
+    }
+  }
+}
+
+export function toNovaSonicError(error: unknown): NovaSonicError {
+  if (error instanceof NovaSonicError) {
+    return error;
+  }
+  const record = (typeof error === "object" && error !== null ? error : {}) as {
+    name?: unknown;
+    message?: unknown;
+    $metadata?: { httpStatusCode?: unknown; requestId?: unknown };
+  };
+  const name =
+    typeof record.name === "string" && record.name && record.name !== "Error"
+      ? record.name
+      : "Error";
+  const rawMessage =
+    typeof record.message === "string" && record.message.trim()
+      ? record.message.trim()
+      : typeof error === "string" && error.trim()
+        ? error.trim()
+        : "stream request failed";
+  const message =
+    rawMessage.length > NOVA_SONIC_ERROR_MESSAGE_MAX_CHARS
+      ? `${rawMessage.slice(0, NOVA_SONIC_ERROR_MESSAGE_MAX_CHARS)}…`
+      : rawMessage;
+  const status = record.$metadata?.httpStatusCode ?? NOVA_SONIC_ERROR_STATUS[name];
+  const requestId = record.$metadata?.requestId;
+  return new NovaSonicError(name, message, {
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof requestId === "string" ? { requestId } : {}),
+    cause: error,
+  });
+}
+
 function describeNovaSonicStreamError(
   part: InvokeModelWithBidirectionalStreamOutput,
-): Error | undefined {
+): NovaSonicError | undefined {
   const entries: Array<[string, { message?: string } | undefined]> = [
     ["ValidationException", part.validationException],
     ["ThrottlingException", part.throttlingException],
@@ -82,9 +153,9 @@ function describeNovaSonicStreamError(
   ];
   for (const [name, value] of entries) {
     if (value) {
-      const error = new Error(`Amazon Nova Sonic ${name}: ${value.message ?? "stream error"}`);
-      error.name = name;
-      return error;
+      return new NovaSonicError(name, value.message?.trim() || "stream error", {
+        status: NOVA_SONIC_ERROR_STATUS[name],
+      });
     }
   }
   return undefined;
@@ -169,12 +240,17 @@ export function createBedrockNovaSonicStreamClientFactory(
         .send(new InvokeModelWithBidirectionalStreamCommand({ modelId, body: input }), {
           abortSignal: abort.signal,
         })
-        .then((output) => {
-          if (!output.body) {
-            throw new Error("Amazon Nova Sonic returned no response stream");
-          }
-          return output.body;
-        });
+        .then(
+          (output) => {
+            if (!output.body) {
+              throw new NovaSonicError("EmptyResponse", "Bedrock returned no response stream");
+            }
+            return output.body;
+          },
+          (error: unknown) => {
+            throw toNovaSonicError(error);
+          },
+        );
       response.catch(() => input.end());
       return {
         ready: response.then(() => undefined),
@@ -185,7 +261,11 @@ export function createBedrockNovaSonicStreamClientFactory(
           abort.abort();
         },
         events: (async function* () {
-          yield* decodeNovaSonicOutput(await response);
+          try {
+            yield* decodeNovaSonicOutput(await response);
+          } catch (error) {
+            throw toNovaSonicError(error);
+          }
         })(),
       };
     },
