@@ -52,6 +52,7 @@ export type NovaSonicRenewalTiming = {
   retryDelayMs: number;
   retireGraceMs: number;
   readyTimeoutMs: number;
+  finalTextGraceMs: number;
 };
 
 const NOVA_SONIC_DEFAULT_RENEWAL_TIMING: NovaSonicRenewalTiming = {
@@ -63,6 +64,7 @@ const NOVA_SONIC_DEFAULT_RENEWAL_TIMING: NovaSonicRenewalTiming = {
   retryDelayMs: 5_000,
   retireGraceMs: 2_000,
   readyTimeoutMs: 3_000,
+  finalTextGraceMs: 2_000,
 };
 
 const NOVA_SONIC_MAX_RECONNECT_ATTEMPTS = 3;
@@ -82,6 +84,8 @@ type BedrockNovaSonicBridgeOptions = RealtimeVoiceBridgeCreateRequest & {
 
 type NovaSonicContent = { type?: string; role?: string; stage?: "FINAL" | "SPECULATIVE" };
 
+type NovaSonicTextBlock = { contentId: string; text: string };
+
 type NovaSonicGeneration = {
   id: number;
   stream: NovaSonicStream;
@@ -96,11 +100,23 @@ type NovaSonicGeneration = {
   responseOpen: boolean;
   responseInterrupted: boolean;
   suppressOutput: boolean;
-  assistantFinal: string[];
+  assistantTurnStarted: boolean;
+  assistantSpeculative: NovaSonicTextBlock[];
+  assistantFinal: NovaSonicTextBlock[];
   assistantDeltaEmitted: boolean;
+  finalTextTimer: ReturnType<typeof setTimeout> | undefined;
 };
 
 type NovaSonicToolOwner = { generation: NovaSonicGeneration; name: string };
+
+function appendTextBlock(blocks: NovaSonicTextBlock[], contentId: string, text: string): void {
+  const last = blocks.at(-1);
+  if (last && last.contentId === contentId) {
+    last.text = `${last.text} ${text.trim()}`;
+    return;
+  }
+  blocks.push({ contentId, text: text.trim() });
+}
 
 export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode = "response" as const;
@@ -381,8 +397,11 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       responseOpen: false,
       responseInterrupted: false,
       suppressOutput: false,
+      assistantTurnStarted: false,
+      assistantSpeculative: [],
       assistantFinal: [],
       assistantDeltaEmitted: false,
+      finalTextTimer: undefined,
     };
     this.options.onEvent?.({
       direction: "client",
@@ -498,8 +517,18 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
         role: content.role,
         ...(stage ? { stage } : {}),
       });
-      if (content.type === "AUDIO" && content.role === "ASSISTANT" && !generation.responseOpen) {
-        generation.responseInterrupted = false;
+      if (
+        content.role === "ASSISTANT" &&
+        (content.type === "AUDIO" || stage === "SPECULATIVE") &&
+        generation.finalTextTimer
+      ) {
+        this.finishTurn(generation);
+      }
+      if (content.type === "AUDIO" && content.role === "ASSISTANT") {
+        generation.assistantTurnStarted = true;
+        if (!generation.responseOpen) {
+          generation.responseInterrupted = false;
+        }
       }
       return;
     }
@@ -556,21 +585,30 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       if (generation === this.active) {
         this.cancelDrainingResponse();
       }
+      if (generation.responseOpen || generation.finalTextTimer) {
+        this.finishTurn(generation);
+      }
       appendNovaSonicHistory(this.history, "USER", text);
       this.options.onTranscript?.("user", text.trim(), true);
       return;
     }
-    if (role !== "ASSISTANT" || generation.suppressOutput) {
+    if (role !== "ASSISTANT") {
       return;
     }
+    const contentId = output.contentId ?? "";
     if (content?.stage === "SPECULATIVE") {
-      const delta = generation.assistantDeltaEmitted ? ` ${text.trim()}` : text.trim();
-      generation.assistantDeltaEmitted = true;
-      this.options.onTranscript?.("assistant", delta, false);
+      generation.assistantTurnStarted = true;
+      appendTextBlock(generation.assistantSpeculative, contentId, text);
+      if (!generation.suppressOutput) {
+        const delta = generation.assistantDeltaEmitted ? ` ${text.trim()}` : text.trim();
+        generation.assistantDeltaEmitted = true;
+        this.options.onTranscript?.("assistant", delta, false);
+      }
       return;
     }
-    generation.assistantFinal.push(text.trim());
-    appendNovaSonicHistory(this.history, "ASSISTANT", text);
+    if (generation.assistantTurnStarted) {
+      appendTextBlock(generation.assistantFinal, contentId, text);
+    }
   }
 
   private handleAudioOutput(generation: NovaSonicGeneration, base64: string | undefined): void {
@@ -609,7 +647,29 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       return;
     }
     if (type === "AUDIO" && end.stopReason === "END_TURN") {
+      this.settleAssistantTurn(generation);
+    } else if (type === "TEXT" && generation.finalTextTimer) {
+      this.settleAssistantTurn(generation);
+    }
+  }
+
+  private settleAssistantTurn(generation: NovaSonicGeneration): void {
+    const { assistantFinal, assistantSpeculative } = generation;
+    const finalTextComplete =
+      assistantFinal.length >= assistantSpeculative.length &&
+      (assistantFinal.length > 0 || generation.responseInterrupted);
+    if (!generation.responseOpen || generation.suppressOutput || finalTextComplete) {
       this.finishTurn(generation);
+      return;
+    }
+    if (!generation.finalTextTimer) {
+      generation.finalTextTimer = setTimeout(() => {
+        generation.finalTextTimer = undefined;
+        if (!generation.retired && !this.closed) {
+          this.finishTurn(generation);
+        }
+      }, this.timing.finalTextGraceMs);
+      generation.finalTextTimer.unref?.();
     }
   }
 
@@ -618,7 +678,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       generation.suppressOutput = false;
       this.resetAssistantTurn(generation);
     } else if (generation.responseOpen) {
-      this.endResponse(generation, "completed");
+      this.endResponse(generation, generation.responseInterrupted ? "cancelled" : "completed");
     } else {
       this.resetAssistantTurn(generation);
     }
@@ -642,23 +702,34 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
     this.options.onClearAudio("barge-in");
     if (generation.responseOpen) {
-      this.endResponse(generation, "cancelled");
+      this.settleAssistantTurn(generation);
     } else {
       this.resetAssistantTurn(generation);
     }
   }
 
   private endResponse(generation: NovaSonicGeneration, status: "completed" | "cancelled"): void {
-    const transcript = generation.assistantFinal.join(" ").trim();
+    const spoken = generation.assistantFinal.map((block) => block.text);
+    if (status === "completed") {
+      spoken.push(
+        ...generation.assistantSpeculative.slice(spoken.length).map((block) => block.text),
+      );
+    }
+    const transcript = spoken.join(" ").trim();
     generation.responseOpen = false;
     this.resetAssistantTurn(generation);
     if (transcript) {
+      appendNovaSonicHistory(this.history, "ASSISTANT", transcript);
       this.options.onTranscript?.("assistant", transcript, true);
     }
     this.options.onResponseDone?.({ status });
   }
 
   private resetAssistantTurn(generation: NovaSonicGeneration): void {
+    clearTimeout(generation.finalTextTimer);
+    generation.finalTextTimer = undefined;
+    generation.assistantTurnStarted = false;
+    generation.assistantSpeculative = [];
     generation.assistantFinal = [];
     generation.assistantDeltaEmitted = false;
   }
@@ -937,6 +1008,8 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     }
     events.push(buildNovaSonicPromptEnd(generation.promptName), buildNovaSonicSessionEnd());
     this.send(generation, ...events);
+    clearTimeout(generation.finalTextTimer);
+    generation.finalTextTimer = undefined;
     generation.retired = true;
     generation.audioOpen = false;
     generation.stream.end();
