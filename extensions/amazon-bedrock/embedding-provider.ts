@@ -282,10 +282,17 @@ export async function hasAwsCredentials(
   env: NodeJS.ProcessEnv = process.env,
   loadCredentialProvider: AwsCredentialProviderLoader = loadDefaultCredentialProvider,
 ): Promise<boolean> {
-  if (env.AWS_ACCESS_KEY_ID?.trim() && env.AWS_SECRET_ACCESS_KEY?.trim()) {
+  if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
     return true;
   }
-  if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
+  return await hasAwsSigV4Credentials(env, loadCredentialProvider);
+}
+
+export async function hasAwsSigV4Credentials(
+  env: NodeJS.ProcessEnv = process.env,
+  loadCredentialProvider: AwsCredentialProviderLoader = loadDefaultCredentialProvider,
+): Promise<boolean> {
+  if (env.AWS_ACCESS_KEY_ID?.trim() && env.AWS_SECRET_ACCESS_KEY?.trim()) {
     return true;
   }
   const defaultProvider = await loadCredentialProvider();
