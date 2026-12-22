@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
@@ -18,6 +19,7 @@ import {
 export type BedrockNovaSonicRuntimeDeps = {
   createStreams?: (target: BedrockNovaSonicRuntimeTarget) => NovaSonicStreamClientFactory;
   timing?: Partial<NovaSonicRenewalTiming>;
+  logger?: Pick<PluginLogger, "warn">;
 };
 
 export function resolveBedrockNovaSonicRuntimeTarget(
@@ -53,5 +55,6 @@ export function createBedrockNovaSonicBridge(params: {
       ),
     ),
     ...(params.deps.timing ? { timing: params.deps.timing } : {}),
+    ...(params.deps.logger ? { logger: params.deps.logger } : {}),
   });
 }
