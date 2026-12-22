@@ -23,6 +23,7 @@ export type BedrockNovaSonicRuntimeDeps = {
 export function resolveBedrockNovaSonicRuntimeTarget(
   cfg: OpenClawConfig | undefined,
   discoveryRegion: string | undefined,
+  awsProfile?: string,
 ): BedrockNovaSonicRuntimeTarget {
   const region =
     resolveBedrockProviderRegion(cfg, BEDROCK_NOVA_SONIC_PROVIDER_ID) ?? discoveryRegion;
@@ -30,6 +31,7 @@ export function resolveBedrockNovaSonicRuntimeTarget(
   return {
     ...(region ? { region } : {}),
     ...(baseUrl ? { baseUrl } : {}),
+    ...(awsProfile ? { awsProfile } : {}),
   };
 }
 
@@ -44,7 +46,11 @@ export function createBedrockNovaSonicBridge(params: {
     ...params.request,
     sonic: params.sonic,
     streams: createStreams(
-      resolveBedrockNovaSonicRuntimeTarget(params.request.cfg, params.discoveryRegion),
+      resolveBedrockNovaSonicRuntimeTarget(
+        params.request.cfg,
+        params.discoveryRegion,
+        params.sonic.awsProfile,
+      ),
     ),
     ...(params.deps.timing ? { timing: params.deps.timing } : {}),
   });
