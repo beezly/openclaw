@@ -1,8 +1,9 @@
 {
   "id": "amazon-bedrock",
+  "capabilityCatalogEntry": "./capability-catalog.ts",
   "categories": ["models"],
   "name": "Amazon Bedrock",
-  "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support.",
+  "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, guardrail support, and Nova Sonic realtime voice.",
   "activation": {
     "onStartup": false
   },
@@ -20,7 +21,8 @@
     }
   },
   "contracts": {
-    "embeddingProviders": ["bedrock"]
+    "embeddingProviders": ["bedrock"],
+    "realtimeVoiceProviders": ["amazon-bedrock", "nova-sonic", "amazon-nova-sonic"]
   },
   "configGroups": [
     {
@@ -34,6 +36,12 @@
       "title": "Guardrails",
       "order": 20,
       "properties": ["guardrail"]
+    },
+    {
+      "id": "realtime-voice",
+      "title": "Realtime voice (Nova Sonic)",
+      "order": 30,
+      "properties": ["realtimeVoice"]
     }
   ],
   "configSchema": {
@@ -65,6 +73,39 @@
           "trace": { "type": "string", "enum": ["enabled", "disabled", "enabled_full"] }
         },
         "required": ["guardrailIdentifier", "guardrailVersion"]
+      },
+      "realtimeVoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "voice": {
+            "type": "string",
+            "enum": [
+              "matthew",
+              "tiffany",
+              "amy",
+              "olivia",
+              "kiara",
+              "arjun",
+              "ambre",
+              "florian",
+              "beatrice",
+              "lorenzo",
+              "tina",
+              "lennart",
+              "lupe",
+              "carlos",
+              "carolina",
+              "leo"
+            ]
+          },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 1 },
+          "topP": { "type": "number", "minimum": 0, "maximum": 1 },
+          "maxTokens": { "type": "integer", "minimum": 1 },
+          "endpointingSensitivity": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "consultPolicy": { "type": "string", "enum": ["auto", "always"] }
+        }
       }
     }
   },
@@ -103,6 +144,38 @@
     "guardrail": {
       "label": "Guardrail",
       "help": "Amazon Bedrock Guardrails settings applied to Bedrock model invocations."
+    },
+    "realtimeVoice": {
+      "label": "Realtime Voice (Nova Sonic)",
+      "help": "Defaults for Amazon Nova Sonic speech-to-speech in Talk mode. Select it with talk.realtime.provider: \"amazon-bedrock\". Values in talk.realtime.providers.amazon-bedrock override these. Region and credentials come from the Bedrock text provider."
+    },
+    "realtimeVoice.model": {
+      "label": "Sonic Model",
+      "help": "Bedrock model ID for speech-to-speech. Defaults to amazon.nova-2-5-sonic. amazon.nova-2-sonic-v1:0 also works."
+    },
+    "realtimeVoice.voice": {
+      "label": "Voice",
+      "help": "Nova Sonic voice ID. Defaults to matthew. tiffany and matthew are polyglot. The other voices each speak one locale."
+    },
+    "realtimeVoice.temperature": {
+      "label": "Temperature",
+      "help": "Sampling temperature from 0 to 1. Defaults to 0.7."
+    },
+    "realtimeVoice.topP": {
+      "label": "Top P",
+      "help": "Nucleus sampling from 0 to 1. Defaults to 0.9."
+    },
+    "realtimeVoice.maxTokens": {
+      "label": "Max Tokens",
+      "help": "Maximum tokens per response. Defaults to 1024."
+    },
+    "realtimeVoice.endpointingSensitivity": {
+      "label": "Turn Detection Sensitivity",
+      "help": "How quickly Nova Sonic decides you have finished speaking. HIGH responds fastest and LOW waits longest. Leave unset for the model default."
+    },
+    "realtimeVoice.consultPolicy": {
+      "label": "Consult Policy",
+      "help": "auto lets Nova Sonic decide when to ask the OpenClaw agent through openclaw_agent_consult. always asks it to consult before every substantive answer."
     }
   }
 }
