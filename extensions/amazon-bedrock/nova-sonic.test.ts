@@ -1577,6 +1577,28 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
       }
     });
 
+    it("sends an idle status on to OpenClaw instead of reporting that nothing is happening", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, consultCall("tool-1", "openclaw_agent_control"));
+      await flush();
+      void harness.bridge.submitToolResult("tool-1", {
+        ok: true,
+        mode: "status",
+        active: false,
+        message: "I'm not working on an active request right now.",
+      });
+      const content = stream.sentOfType("toolResult")[0]!.content as string;
+      expect(content).toContain("ask OpenClaw how its work is going");
+      expect(content).not.toContain("not working on");
+
+      emitAll(stream, consultCall("tool-2", "openclaw_agent_control"));
+      await flush();
+      const active = { ok: true, mode: "status", active: true, message: "Still checking." };
+      void harness.bridge.submitToolResult("tool-2", active);
+      expect(JSON.parse(stream.sentOfType("toolResult")[1]!.content as string)).toEqual(active);
+    });
+
     it("passes other tools' results through unchanged", async () => {
       const harness = createHarness();
       const stream = await connect(harness);
