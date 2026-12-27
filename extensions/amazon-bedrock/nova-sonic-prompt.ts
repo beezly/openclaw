@@ -144,7 +144,8 @@ function buildRequestsSection(params: {
     "- OpenClaw has the user's tools, files, memory and the web, so it can handle these requests. Its result holds the answer to give.",
     ...(params.hasControl
       ? [
-          `- While a request is running, if the user asks how it is going, asks to stop it, changes it or adds a follow-up, call ${CONTROL} with the matching mode.`,
+          `- When the user asks about progress, status or the outcome of work and you have no request running from this call, call ${CONSULT}: OpenClaw may be working in the background.`,
+          `- While a request from this call is running, if the user asks how it is going, asks to stop it, changes it or adds a follow-up, call ${CONTROL} with the matching mode.`,
           "- For anything else while a request is running, keep chatting naturally. The request carries on by itself.",
         ]
       : []),
@@ -236,6 +237,18 @@ export function shapeNovaSonicConsultResult(result: unknown): NovaSonicShapedRes
     keys: ["text", "result", "output", "answer"],
   });
   return speak ? { status: "ok", speak, next: NEXT_AFTER_ANSWER } : undefined;
+}
+
+/** An idle status covers only this call, so it must not be reported as "nothing is happening". */
+export function shapeNovaSonicControlResult(result: unknown): NovaSonicShapedResult | undefined {
+  const record = asOptionalObjectRecord(result);
+  if (record?.mode !== "status" || record.active !== false) {
+    return undefined;
+  }
+  return {
+    status: "idle",
+    next: "This covers only requests started in this call. OpenClaw may still be working in the background, so ask OpenClaw how its work is going, then tell the user.",
+  };
 }
 
 /** Flags speech that arrived while the request ran, so Sonic checks it before giving a stale answer. */
