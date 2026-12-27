@@ -137,6 +137,10 @@ function buildRequestsSection(params: {
     params.consultPolicy === "always"
       ? `- For every request, call ${CONSULT} with the user's request as the question. Answer greetings, thanks and questions about today's date or time yourself.`
       : `- For code, files, repository state, the user's OpenClaw context, memory, news or web lookups, actions or deeper reasoning, call ${CONSULT} with the user's request as the question. Answer greetings, thanks, simple conversation and questions about today's date or time yourself.`,
+    `- For every question about OpenClaw itself, its features, plugins, settings or voice options, about what you or the user's agents can do, or about how something is set up here, call ${CONSULT}. Your own knowledge of these is out of date.`,
+    `- For facts about products, services, prices, subscriptions or compatibility, call ${CONSULT} unless an earlier result in this conversation already gives the answer.`,
+    `- When the user asks you to try again, try another way or ask another agent, call ${CONSULT} with that request.`,
+    "- Explain why something failed only with the reason given in a result. When a result gives no reason, say the reason is unknown.",
     "- OpenClaw has the user's tools, files, memory and the web, so it can handle these requests. Its result holds the answer to give.",
     ...(params.hasControl
       ? [
@@ -204,7 +208,8 @@ export function describeNovaSonicTool(tool: RealtimeVoiceTool): string {
   return tool.description;
 }
 
-const NEXT_AFTER_ANSWER = "Tell the user this answer in your own words, briefly.";
+const NEXT_AFTER_ANSWER =
+  "If the user has just corrected or changed this request, ask OpenClaw again with the correction instead of giving this answer. Otherwise tell the user this answer in your own words, briefly.";
 const NEXT_AFTER_STOP = "Carry on from what the user said most recently.";
 
 export function shapeNovaSonicConsultResult(result: unknown): NovaSonicShapedResult | undefined {
@@ -233,6 +238,54 @@ export function shapeNovaSonicConsultResult(result: unknown): NovaSonicShapedRes
   return speak ? { status: "ok", speak, next: NEXT_AFTER_ANSWER } : undefined;
 }
 
+/** Flags speech that arrived while the request ran, so Sonic checks it before giving a stale answer. */
+export function withNovaSonicUserUpdate(
+  shaped: NovaSonicShapedResult,
+  userUpdate: string,
+): NovaSonicShapedResult {
+  if (shaped.status !== "ok" || !userUpdate) {
+    return shaped;
+  }
+  return {
+    ...shaped,
+    next: `While this ran, the user also said: ${JSON.stringify(userUpdate)}. If that corrects or changes the request, this answer is out of date: ask OpenClaw again with the corrected request. Otherwise tell the user this answer in your own words, briefly.`,
+  };
+}
+
+const PROMISE_LEAD_IN =
+  /^(?:(?:ok|okay|sure|sure thing|right|alright|of course|certainly|absolutely|no problem|got it|great|thanks|thank you)\b[\s,]*)+/;
+const PROMISE_SENTENCE =
+  /^(?:i am|i'm|i will|i'll|let me|on it|just|one|give me|hold on|hang on|working|checking|looking)\b/;
+const PROMISE_ACTION =
+  /\b(?:on it|check|checking|look|looking|find out|finding out|work on|working on|get that|getting that|see what|(?:a|one) (?:moment|second|sec|minute))\b/;
+const PROMISE_EXCLUSION =
+  /\b(?:let me know|look forward|looking forward|not|cannot|can't|couldn't|won't|unable|afraid)\b/;
+const PROMISE_MAX_WORDS = 20;
+
+/** True when a whole reply only promises work ("I am on it."), with no answer or question in it. */
+export function isNovaSonicBarePromise(text: string): boolean {
+  const normalized = text.toLowerCase().replaceAll("\u2019", "'").replace(/\s+/g, " ").trim();
+  if (!normalized || normalized.includes("?") || normalized.split(" ").length > PROMISE_MAX_WORDS) {
+    return false;
+  }
+  let promised = false;
+  for (const raw of normalized.split(/[.!;]+/)) {
+    const sentence = raw.trim().replace(PROMISE_LEAD_IN, "").trim();
+    if (!sentence) {
+      continue;
+    }
+    if (
+      !PROMISE_SENTENCE.test(sentence) ||
+      !PROMISE_ACTION.test(sentence) ||
+      PROMISE_EXCLUSION.test(sentence)
+    ) {
+      return false;
+    }
+    promised = true;
+  }
+  return promised;
+}
+
 export function buildNovaSonicLateResultText(
   shaped: NovaSonicShapedResult | undefined,
   content: string,
@@ -242,6 +295,9 @@ export function buildNovaSonicLateResultText(
   }
   if (!shaped.speak) {
     return undefined;
+  }
+  if (shaped.status === "ok" && shaped.next !== NEXT_AFTER_ANSWER) {
+    return `The answer to the user's earlier request is: ${shaped.speak} ${shaped.next}`;
   }
   return shaped.status === "ok"
     ? `Tell the user this answer to their earlier request, in your own words: ${shaped.speak}`

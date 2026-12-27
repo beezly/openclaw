@@ -13,7 +13,11 @@ import {
   BEDROCK_NOVA_SONIC_VOICES,
   resolveBedrockNovaSonicConfig,
 } from "./nova-sonic-config.js";
-import { NOVA_SONIC_ACKNOWLEDGE_TEXT, resolveNovaSonicTimeZone } from "./nova-sonic-prompt.js";
+import {
+  isNovaSonicBarePromise,
+  NOVA_SONIC_ACKNOWLEDGE_TEXT,
+  resolveNovaSonicTimeZone,
+} from "./nova-sonic-prompt.js";
 import type { NovaSonicInputEvent, NovaSonicOutputEvent } from "./nova-sonic-protocol.js";
 import {
   createBedrockNovaSonicRealtimeVoiceProvider,
@@ -889,7 +893,7 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
         content: JSON.stringify({
           status: "ok",
           speak: "Sunny, 21C",
-          next: "Tell the user this answer in your own words, briefly.",
+          next: "If the user has just corrected or changed this request, ask OpenClaw again with the correction instead of giving this answer. Otherwise tell the user this answer in your own words, briefly.",
         }),
       }),
     ]);
@@ -1415,6 +1419,10 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
         "- When you call a tool, call it as your entire response for that turn and speak no words at all. Any acknowledgment the user hears while it runs comes from the platform, not from you.",
       );
       expect(prompt).toContain("call openclaw_agent_control with the matching mode");
+      expect(prompt).toContain("- For every question about OpenClaw itself,");
+      expect(prompt).toContain(
+        "- Explain why something failed only with the reason given in a result.",
+      );
       expect(prompt).toContain("- If I am calling a tool this turn, am I saying nothing else?");
       for (const conflicting of [
         "Let me check that for you",
@@ -1522,7 +1530,7 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
           {
             status: "ok",
             speak: "It's sunny.",
-            next: "Tell the user this answer in your own words, briefly.",
+            next: "If the user has just corrected or changed this request, ask OpenClaw again with the correction instead of giving this answer. Otherwise tell the user this answer in your own words, briefly.",
           },
         ],
         [
@@ -1530,7 +1538,7 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
           {
             status: "ok",
             speak: "Done.",
-            next: "Tell the user this answer in your own words, briefly.",
+            next: "If the user has just corrected or changed this request, ask OpenClaw again with the correction instead of giving this answer. Otherwise tell the user this answer in your own words, briefly.",
           },
         ],
         [
@@ -1578,6 +1586,121 @@ describe("amazon-bedrock Nova Sonic bridge", () => {
       expect(stream.sentOfType("toolResult")[0]!.content).toBe(
         '{"status":"applied","message":"Stopped."}',
       );
+    });
+  });
+
+  describe("promises without a tool call", () => {
+    const spoken = (id: string, text: string): NovaSonicOutputEvent[] => [
+      ...assistantText(`s-${id}`, "SPECULATIVE", text),
+      ...audioTurn(`a-${id}`),
+      ...assistantText(`f-${id}`, "FINAL", text),
+    ];
+
+    it("starts the request itself when Sonic only says it is on it", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, [
+        ...userTranscript("u1", "what kind of subscription do i need for live speech"),
+        ...userTranscript("u2", "with google"),
+        ...spoken("1", "I am on it."),
+      ]);
+      await flush();
+
+      expect(harness.callbacks.onToolCall).toHaveBeenCalledOnce();
+      const call = harness.callbacks.onToolCall.mock.calls[0]![0] as {
+        callId: string;
+        name: string;
+        args: unknown;
+      };
+      expect(call.name).toBe("openclaw_agent_consult");
+      expect(call.args).toEqual({
+        question: "what kind of subscription do i need for live speech with google",
+      });
+
+      void harness.bridge.submitToolResult(call.callId, { result: "You need a Gemini API key." });
+      expect(stream.sentOfType("toolResult")).toHaveLength(0);
+      expect(stream.sentOfType("textInput").at(-1)!.content).toBe(
+        "Tell the user this answer to their earlier request, in your own words: You need a Gemini API key.",
+      );
+
+      emitAll(stream, spoken("2", "You need a Gemini API key."));
+      await flush();
+      expect(harness.callbacks.onToolCall).toHaveBeenCalledOnce();
+    });
+
+    it("leaves real answers, running requests and tool-less sessions alone", async () => {
+      const answered = createHarness();
+      const first = await connect(answered);
+      emitAll(first, [
+        ...userTranscript("u1", "what's two plus two"),
+        ...spoken("1", "It's four."),
+      ]);
+      await flush();
+      expect(answered.callbacks.onToolCall).not.toHaveBeenCalled();
+
+      const running = createHarness();
+      const second = await connect(running);
+      emitAll(second, [
+        ...userTranscript("u1", "check my calendar"),
+        ...consultCall("tool-1"),
+        ...spoken("1", "I am on it."),
+        ...userTranscript("u2", "thanks"),
+        ...spoken("2", "I'm still checking."),
+      ]);
+      await flush();
+      expect(running.callbacks.onToolCall).toHaveBeenCalledOnce();
+
+      const toolless = createHarness({ tools: [] });
+      const third = await connect(toolless);
+      emitAll(third, [...userTranscript("u1", "check my calendar"), ...spoken("1", "I am on it.")]);
+      await flush();
+      expect(toolless.callbacks.onToolCall).not.toHaveBeenCalled();
+    });
+
+    it("recognises only replies that are nothing but a promise", () => {
+      for (const text of [
+        "I am on it.",
+        "Sure, let me check that for you.",
+        "Okay. I\u2019ll look into that now.",
+        "Just a moment, I'm checking.",
+        "Let me find out.",
+      ]) {
+        expect(isNovaSonicBarePromise(text), text).toBe(true);
+      }
+      for (const text of [
+        "I am on it. The answer is four.",
+        "Shall I check that for you?",
+        "Let me know if you want me to check.",
+        "I'm afraid I can't check that.",
+        "I am sorry, I did not quite catch that.",
+        "I look forward to it.",
+        "Sure.",
+        "",
+      ]) {
+        expect(isNovaSonicBarePromise(text), text).toBe(false);
+      }
+    });
+  });
+
+  describe("corrections while a request runs", () => {
+    it("tells Sonic what the user added before it gives the result", async () => {
+      const harness = createHarness();
+      const stream = await connect(harness);
+      emitAll(stream, [
+        ...userTranscript("u1", "where is my parcel from foma"),
+        ...consultCall("tool-1"),
+        ...userTranscript("u2", "it's thomann t h"),
+        ...userTranscript("u3", "o m a n n"),
+      ]);
+      await flush();
+      void harness.bridge.submitToolResult("tool-1", { result: "Nothing from Foma." });
+      const result = JSON.parse(stream.sentOfType("toolResult")[0]!.content as string) as {
+        speak: string;
+        next: string;
+      };
+      expect(result.speak).toBe("Nothing from Foma.");
+      expect(result.next).toContain('"it\'s thomann t h o m a n n"');
+      expect(result.next).toContain("ask OpenClaw again with the corrected request");
     });
   });
 
