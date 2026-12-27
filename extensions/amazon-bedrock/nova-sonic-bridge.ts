@@ -16,10 +16,12 @@ import type { BedrockNovaSonicConfig } from "./nova-sonic-config.js";
 import {
   buildNovaSonicLateResultText,
   buildNovaSonicSystemPrompt,
+  isNovaSonicBarePromise,
   NOVA_SONIC_ACKNOWLEDGE_TEXT,
   NOVA_SONIC_INVALID_TOOL_CALL_RESULT,
   resolveNovaSonicTimeZone,
   shapeNovaSonicConsultResult,
+  withNovaSonicUserUpdate,
 } from "./nova-sonic-prompt.js";
 import {
   appendNovaSonicHistory,
@@ -112,7 +114,14 @@ type NovaSonicGeneration = {
   finalTextTimer: ReturnType<typeof setTimeout> | undefined;
 };
 
-type NovaSonicToolOwner = { generation: NovaSonicGeneration; name: string };
+type NovaSonicToolOwner = {
+  generation: NovaSonicGeneration;
+  name: string;
+  /** User speech transcribed after the call started. */
+  userUpdates: string[];
+  /** Started by this bridge, so Sonic has no matching tool use to answer. */
+  recovered?: boolean;
+};
 
 type NovaSonicPendingAcknowledgement = {
   generation: NovaSonicGeneration;
@@ -148,6 +157,9 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
   private activitySeq = 0;
   private lastAssistantAudioSeq = 0;
   private lastUserTurnSeq = 0;
+  private userRequest: string[] = [];
+  private userRequestAnswered = false;
+  private userRequestHasTool = false;
   private resampler = createStreamingPcmResampler(24_000, NOVA_SONIC_INPUT_SAMPLE_RATE_HZ);
   private active: NovaSonicGeneration | undefined;
   private draining: NovaSonicGeneration | undefined;
@@ -258,10 +270,13 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       this.options.onError?.(error);
       throw error;
     }
-    const shaped =
+    const baseShaped =
       owner.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
         ? shapeNovaSonicConsultResult(result)
         : undefined;
+    const shaped = baseShaped
+      ? withNovaSonicUserUpdate(baseShaped, owner.userUpdates.join(" "))
+      : undefined;
     let content: string;
     try {
       content = shaped ? JSON.stringify(shaped) : serializeNovaSonicToolResult(result);
@@ -274,7 +289,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     this.rememberCompletedToolUse(callId);
     const { generation } = owner;
     generation.pendingToolUseIds.delete(callId);
-    if (!generation.retired) {
+    if (!generation.retired && !owner.recovered) {
       this.send(
         generation,
         ...buildNovaSonicToolResult({
@@ -605,6 +620,7 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
         this.finishTurn(generation);
       }
       appendNovaSonicHistory(this.history, "USER", text);
+      this.trackUserRequest(text.trim());
       this.options.onTranscript?.("user", text.trim(), true);
       return;
     }
@@ -741,6 +757,62 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       this.options.onTranscript?.("assistant", transcript, true);
     }
     this.options.onResponseDone?.({ status });
+    this.userRequestAnswered = true;
+    if (status === "completed") {
+      this.recoverUnsentRequest(transcript);
+    }
+  }
+
+  private trackUserRequest(text: string): void {
+    if (this.userRequestAnswered) {
+      this.userRequest = [];
+      this.userRequestAnswered = false;
+      this.userRequestHasTool = false;
+    }
+    this.userRequest.push(text);
+    for (const owner of this.toolOwners.values()) {
+      owner.userUpdates.push(text);
+    }
+  }
+
+  /** Sonic sometimes says "I am on it" without calling the tool. Start the request it promised. */
+  private recoverUnsentRequest(reply: string): void {
+    const generation = this.active;
+    const question = this.userRequest.join(" ").trim();
+    if (
+      this.closed ||
+      !generation ||
+      !question ||
+      !this.options.onToolCall ||
+      this.userRequestHasTool ||
+      this.toolOwners.size > 0 ||
+      !this.options.tools?.some((tool) => tool.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) ||
+      !isNovaSonicBarePromise(reply)
+    ) {
+      return;
+    }
+    const callId = `recovered-${randomUUID()}`;
+    this.userRequestHasTool = true;
+    this.toolOwners.set(callId, {
+      generation,
+      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      userUpdates: [],
+      recovered: true,
+    });
+    this.options.logger?.warn(
+      `Amazon Nova Sonic session ${this.sessionId} promised work without a tool call; starting the request`,
+    );
+    this.options.onEvent?.({
+      direction: "client",
+      type: "nova_sonic.promise.recovered",
+      itemId: callId,
+    });
+    this.options.onToolCall({
+      itemId: callId,
+      callId,
+      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      args: { question },
+    });
   }
 
   private resetAssistantTurn(generation: NovaSonicGeneration): void {
@@ -785,7 +857,12 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
       return;
     }
     generation.pendingToolUseIds.add(toolUse.toolUseId);
-    this.toolOwners.set(toolUse.toolUseId, { generation, name: toolUse.toolName });
+    this.toolOwners.set(toolUse.toolUseId, {
+      generation,
+      name: toolUse.toolName,
+      userUpdates: [],
+    });
+    this.userRequestHasTool = true;
     if (toolUse.toolName === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       this.scheduleAcknowledgement(generation, toolUse.toolUseId);
     }
@@ -902,6 +979,8 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
     if (!options.internal) {
       appendNovaSonicHistory(this.history, "USER", text);
       this.lastUserTurnSeq = ++this.activitySeq;
+      // Host-supplied text replaces the last spoken request, so a reply to it can't restart that one.
+      this.userRequest = [];
     }
     this.send(
       generation,
