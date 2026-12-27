@@ -21,6 +21,7 @@ import {
   NOVA_SONIC_INVALID_TOOL_CALL_RESULT,
   resolveNovaSonicTimeZone,
   shapeNovaSonicConsultResult,
+  shapeNovaSonicControlResult,
   withNovaSonicUserUpdate,
 } from "./nova-sonic-prompt.js";
 import {
@@ -276,7 +277,9 @@ export class BedrockNovaSonicVoiceBridge implements RealtimeVoiceBridge {
         : undefined;
     const shaped = baseShaped
       ? withNovaSonicUserUpdate(baseShaped, owner.userUpdates.join(" "))
-      : undefined;
+      : owner.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+        ? undefined
+        : shapeNovaSonicControlResult(result);
     let content: string;
     try {
       content = shaped ? JSON.stringify(shaped) : serializeNovaSonicToolResult(result);
